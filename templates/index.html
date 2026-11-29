@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="card">
+  <h1>Download a video</h1>
+  <p class="muted">YouTube · Facebook · TikTok · Instagram — ویڈیو کا لنک یہاں پیسٹ کریں</p>
+  <form id="dl-form">
+    <input type="hidden" name="csrf" id="csrf" value="{{ csrf_token() }}">
+    <input name="url" id="url" type="url" placeholder="https://..." required>
+    <div class="modes">
+      <label class="pill"><input type="radio" name="mode" value="video" checked> 🎬 Video</label>
+      <label class="pill"><input type="radio" name="mode" value="audio"> 🎵 Audio only / صرف آڈیو</label>
+      <label class="pill"><input type="radio" name="mode" value="both"> 🎬+🎵 Video + Audio (2 files)</label>
+    </div>
+    <div class="grid">
+      <label id="opt-quality">Video quality
+        <select name="quality">
+          <option value="best">Best available</option>
+          <option value="2160">4K (2160p)</option>
+          <option value="1440">2K (1440p)</option>
+          <option value="1080">1080p</option>
+          <option value="720">720p</option>
+          <option value="480">480p</option>
+          <option value="360">360p (smallest)</option>
+        </select>
+      </label>
+      <label id="opt-container">Video format
+        <select name="container">
+          <option value="mp4">MP4 (works everywhere)</option>
+          <option value="mkv">MKV</option>
+          <option value="webm">WEBM</option>
+          <option value="mov">MOV (iPhone / Mac)</option>
+        </select>
+      </label>
+      <label id="opt-afmt" class="hidden">Audio format
+        <select name="afmt">
+          <option value="mp3">MP3 (works everywhere)</option>
+          <option value="m4a">M4A (AAC, iPhone)</option>
+          <option value="opus">OPUS (small, high quality)</option>
+          <option value="ogg">OGG (Vorbis)</option>
+          <option value="wav">WAV (uncompressed, large)</option>
+          <option value="flac">FLAC (lossless)</option>
+          <option value="original">Original (no conversion, fastest)</option>
+        </select>
+      </label>
+      <label id="opt-abr" class="hidden">Audio quality
+        <select name="abr">
+          <option value="320">320 kbps (best)</option>
+          <option value="256">256 kbps</option>
+          <option value="192" selected>192 kbps</option>
+          <option value="128">128 kbps</option>
+          <option value="96">96 kbps</option>
+          <option value="64">64 kbps (smallest)</option>
+        </select>
+      </label>
+    </div>
+    <button id="dl-btn">⬇ Download</button>
+  </form>
+  <div id="form-error" class="flash error hidden"></div>
+</div>
+
+<div class="card">
+  <h2>Progress</h2>
+  <ul id="jobs" class="list"><li class="muted">No downloads yet.</li></ul>
+</div>
+
+<div class="card">
+  <h2>My videos</h2>
+  <ul id="files" class="list"><li class="muted">Empty.</li></ul>
+</div>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+{% endblock %}

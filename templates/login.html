@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% from "_pw.html" import pw, google_button %}
+{% block body %}
+<div class="card narrow">
+  <h1>Login / لاگ ان</h1>
+  {% if google_enabled %}
+    {{ google_button("Continue with Google (Gmail)") }}
+    <div class="or"><span>or / یا</span></div>
+  {% endif %}
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <label>Username<input name="username" required autocomplete="username" autocapitalize="none"></label>
+    {{ pw("password", "Password", "current-password") }}
+    <button class="wide">Login</button>
+  </form>
+  <p class="muted">You stay logged in on this device until you press Logout.<br>
+     لاگ آؤٹ دبانے تک آپ لاگ ان رہیں گے۔</p>
+  {% if signups %}<p>No account? <a href="{{ url_for('signup') }}">Create one / نیا اکاؤنٹ</a></p>{% endif %}
+</div>
+{% endblock %}

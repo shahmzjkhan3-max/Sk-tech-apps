@@ -1,0 +1,112 @@
+const csrf = document.getElementById("csrf").value;
+const form = document.getElementById("dl-form");
+const errBox = document.getElementById("form-error");
+const jobsEl = document.getElementById("jobs");
+const filesEl = document.getElementById("files");
+
+function el(tag, attrs = {}, text = "") {
+  const e = document.createElement(tag);
+  Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v));
+  if (text) e.textContent = text;
+  return e;
+}
+
+function syncOptions() {
+  const mode = form.querySelector("input[name=mode]:checked").value;
+  const video = mode !== "audio", audio = mode !== "video";
+  document.getElementById("opt-quality").classList.toggle("hidden", !video);
+  document.getElementById("opt-container").classList.toggle("hidden", !video);
+  document.getElementById("opt-afmt").classList.toggle("hidden", !audio);
+  const lossless = ["wav", "flac", "original"].includes(form.afmt.value);
+  document.getElementById("opt-abr").classList.toggle("hidden", !audio || lossless);
+}
+form.addEventListener("change", syncOptions);
+syncOptions();
+
+form.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  errBox.classList.add("hidden");
+  const btn = document.getElementById("dl-btn");
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/download", { method: "POST", body: new FormData(form) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Error");
+    document.getElementById("url").value = "";
+    refreshJobs();
+  } catch (e) {
+    errBox.textContent = e.message;
+    errBox.classList.remove("hidden");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+const labels = { queued: "⏳ Waiting", downloading: "⬇ Downloading", processing: "⚙ Processing", done: "✅ Done", error: "❌ Failed" };
+
+async function refreshJobs() {
+  const res = await fetch("/api/jobs");
+  if (res.status === 401) return location.reload();
+  const { jobs } = await res.json();
+  jobsEl.replaceChildren();
+  if (!jobs.length) jobsEl.append(el("li", { class: "muted" }, "No downloads yet."));
+  for (const j of jobs) {
+    const li = el("li");
+    const box = el("div", { class: "grow" });
+    box.append(el("div", {}, j.title || j.url));
+    let status = labels[j.status] || j.status;
+    if (j.step && j.status !== "error") status += ` (${j.step})`;
+    if (j.status === "downloading" && j.percent != null) status += ` ${j.percent}% ${j.speed || ""}`;
+    if (j.error) status += " — " + j.error;
+    box.append(el("div", { class: "muted" }, status));
+    if (j.status === "downloading" || j.status === "processing") {
+      const bar = el("div", { class: "bar" }), fill = el("div");
+      fill.style.width = (j.percent || 0) + "%";
+      bar.append(fill); box.append(bar);
+    }
+    li.append(box);
+    if (j.status === "done" && j.filenames) {
+      const links = el("span", { class: "links" });
+      for (const name of j.filenames) {
+        const ext = name.split(".").pop().toUpperCase();
+        links.append(el("a", { href: "/files/" + encodeURIComponent(name) }, "Save " + ext));
+      }
+      li.append(links);
+    }
+    jobsEl.append(li);
+  }
+  return jobs;
+}
+
+async function refreshFiles() {
+  const res = await fetch("/api/files");
+  if (!res.ok) return;
+  const { files } = await res.json();
+  filesEl.replaceChildren();
+  if (!files.length) filesEl.append(el("li", { class: "muted" }, "Empty."));
+  for (const f of files) {
+    const li = el("li");
+    li.append(el("span", { class: "grow" }, `${f.name} (${f.size_mb} MB)`));
+    const act = el("span", { class: "actions" });
+    act.append(el("a", { href: "/files/" + encodeURIComponent(f.name) }, "Save"));
+    const del = el("button", { class: "link del" }, "Delete");
+    del.onclick = async () => {
+      if (!confirm("Delete " + f.name + "?")) return;
+      const body = new FormData();
+      body.append("csrf", csrf); body.append("name", f.name);
+      await fetch("/api/files/delete", { method: "POST", body });
+      refreshFiles();
+    };
+    act.append(del); li.append(act); filesEl.append(li);
+  }
+}
+
+let lastDone = -1;
+async function tick() {
+  const jobs = (await refreshJobs()) || [];
+  const done = jobs.filter((j) => j.status === "done").length;
+  if (done !== lastDone) { lastDone = done; refreshFiles(); }
+  const busy = jobs.some((j) => ["queued", "downloading", "processing"].includes(j.status));
+  setTimeout(tick, busy ? 1000 : 4000);
+}
+tick();

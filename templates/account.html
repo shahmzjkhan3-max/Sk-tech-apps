@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% from "_pw.html" import pw, google_button %}
+{% block body %}
+<div class="card">
+  <h1>My account</h1>
+  <p class="muted">Username: <b>{{ user['username'] }}</b></p>
+</div>
+
+<div class="card">
+  <h2>Gmail login</h2>
+  {% if user['google_sub'] %}
+    <p>✅ Connected: <b>{{ user['email'] }}</b> — you can log in with “Continue with Google”.</p>
+    <form method="post">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="unlink_google">
+      <button class="secondary">Disconnect Gmail</button>
+    </form>
+  {% elif google_enabled %}
+    <p class="muted">Connect your Gmail to log in with one tap.</p>
+    <a class="google" href="{{ url_for('google_start', link=1) }}">Connect Gmail</a>
+  {% else %}
+    <p class="muted">Gmail login is not switched on yet{% if user['is_admin'] %} — set it up in <a href="{{ url_for('admin') }}">⚙ Settings</a>{% endif %}.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>{% if user['password_hash'] %}Change password{% else %}Set a password{% endif %}</h2>
+  <p class="muted">Passwords are stored only as a secure hash — nobody (not even the owner) can read them.</p>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="password">
+    {% if user['password_hash'] %}{{ pw("old", "Current password", "current-password") }}{% endif %}
+    {{ pw("new", "New password (8+ letters & numbers)", "new-password", 8) }}
+    {{ pw("new2", "Confirm new password", "new-password", 8) }}
+    <button>Save password</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2>Logged-in devices ({{ devices|length }})</h2>
+  <ul class="list">
+    {% for d in devices %}<li><span class="grow muted">{{ d['device'] or 'Unknown device' }}</span></li>{% endfor %}
+  </ul>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="logout_others">
+    <button class="secondary">Log out all other devices</button>
+  </form>
+</div>
+{% endblock %}

@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% from "_pw.html" import pw %}
+{% block body %}
+<div class="card">
+  <h1>⚙ Owner settings</h1>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="settings">
+    <label class="check"><input type="checkbox" name="allow_signup" {% if allow_signup %}checked{% endif %}>
+      Allow anyone to create an account (with username/password or Gmail)</label>
+    <p class="muted">Off = only you can add users below. اگر بند ہو تو صرف آپ نیچے سے یوزر بنا سکتے ہیں۔</p>
+
+    <h2>Gmail (Google) login</h2>
+    {% if env_google %}
+      <p>✅ Set through environment variables (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).</p>
+    {% else %}
+      <p class="muted">Create a free “OAuth client ID” (type: Web application) at
+        console.cloud.google.com → APIs &amp; Services → Credentials, and add this
+        <b>Authorized redirect URI</b>:</p>
+      <p><code class="copy">{{ redirect_uri }}</code></p>
+      <label>Website address (optional — only if the redirect URI above is wrong)
+        <input name="public_url" value="{{ public_url }}" placeholder="https://your-site.onrender.com"></label>
+      <label>Client ID<input name="google_client_id" value="{{ google_client_id }}" autocomplete="off"></label>
+      {{ pw("google_client_secret", "Client secret" ~ (" (saved — leave empty to keep)" if has_secret else ""), "off", required=false) }}
+      {% if google_client_id %}<label class="check"><input type="checkbox" name="clear_google"> Switch off Gmail login</label>{% endif %}
+    {% endif %}
+    <button>Save settings</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2>Users ({{ users|length }})</h2>
+  <ul class="list">
+  {% for u in users %}
+    <li>
+      <span class="grow">{{ u['username'] }}{% if u['is_admin'] %} <b>(owner)</b>{% endif %}
+        <span class="muted">{% if u['email'] %}· {{ u['email'] }}{% endif %}
+          · {% if u['has_pw'] %}password{% endif %}{% if u['has_pw'] and u['email'] %} + {% endif %}{% if u['email'] %}Gmail{% endif %}</span></span>
+      {% if u['id'] != current_user['id'] %}
+      <form method="post" class="inline confirm" data-confirm="Delete {{ u['username'] }} and their files?">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="delete_user">
+        <input type="hidden" name="user_id" value="{{ u['id'] }}">
+        <button class="link del">Delete</button>
+      </form>
+      {% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+  <h2 class="mt">Add a user</h2>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="add_user">
+    <label>Username<input name="username" required minlength="3" maxlength="32" autocapitalize="none" autocomplete="off"></label>
+    {{ pw("password", "Password (optional if Gmail is given)", "new-password", required=false) }}
+    <label>Gmail address (optional — lets them log in with Google)<input name="email" type="email" autocomplete="off"></label>
+    <button>Add user</button>
+  </form>
+</div>
+{% endblock %}
