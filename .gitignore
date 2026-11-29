@@ -1,0 +1,5 @@
+data/
+downloads/
+venv/
+__pycache__/
+.termux-ready
