@@ -1,7 +1,34 @@
 # SK Video Downloader
 
-YouTube، Facebook، TikTok اور Instagram سے ویڈیو اور آڈیو ڈاؤن لوڈ کرنے کا پرائیویٹ سافٹ ویئر — پاس ورڈ یا Gmail سے محفوظ لاگ ان۔
+YouTube، Facebook، TikTok، Instagram، X، Vimeo اور 1000+ ویب سائٹس سے ویڈیو اور آڈیو ڈاؤن لوڈ کرنے کا پرائیویٹ سافٹ ویئر — پاس ورڈ یا Gmail سے محفوظ لاگ ان۔
 Windows، Mac، Android، iPhone/iPad — ہر جگہ چلتا ہے، اور فون یا کمپیوٹر پر "ایپ" کی طرح انسٹال ہو جاتا ہے۔
+
+---
+
+## ⭐ Sab se asaan: tayyar App (Roman Urdu)
+
+Har dafa `main` par push hone par GitHub khud dono apps banata hai:
+**Repo → Releases → Latest** (repo private hai, is liye pehle GitHub par login hona zaroori hai).
+
+| Device | File | Kaise install karein |
+|---|---|---|
+| 💻 Laptop / PC (Windows) | `SK-Downloader-Setup.exe` | File chalaein → Next → Install. Desktop par "SK Downloader" ka icon ban jaye ga. Windows "unknown publisher" kahe to **More info → Run anyway**. |
+| 📱 Mobile (Android) | `SK-Downloader.apk` | Phone par download karein → kholein → "Install unknown apps" ki ijazat dein → Install. |
+
+**Mobile app:**
+- Link paste karein, ya YouTube / Facebook / TikTok / Instagram mein **Share → SK Downloader** dabaein.
+- Video (4K tak), Audio (MP3, M4A, OPUS, WAV, FLAC) ya dono.
+- Download ke baad app **poochti hai kahan save karna hai** (folder aur naam aap chunein). Settings mein "Save automatically" chunein to seedha `Download/SK Downloader` mein jaye gi.
+- Sab kuch phone par hi chalta hai — computer ya server ki zaroorat nahi. Agar koi site kaam karna chhor de: **⚙️ Settings → Update engine**.
+- Optional PIN lock (Settings).
+
+**Laptop app:**
+- Install ke baad SK Downloader browser mein khulta hai (account bana kar login karein).
+- Kisi file par **Save** dabaein → Windows ka "Save As" khulta hai: folder aur naam khud chunein (Chrome / Edge).
+- Chhoti window mein **Change folder…** se default download folder badal sakte hain.
+- "Allow my phone" tick karein to usi Wi-Fi par phone se bhi chala sakte hain.
+
+**Kaunsi sites?** YouTube, Facebook, Instagram, TikTok, X/Twitter, Vimeo, Dailymotion, Reddit, SoundCloud aur 1000+ doosri. Sirf private / login wali videos nahi chaltin. Sirf woh videos download karein jin ka aap ko haq ho.
 
 ---
 
@@ -72,6 +99,7 @@ Windows، Mac، Android، iPhone/iPad — ہر جگہ چلتا ہے، اور ف�
 ---
 
 ## ڈاؤن لوڈ
+- **🌐 Sites** — YouTube، Facebook، TikTok، Instagram کے علاوہ X، Vimeo، Dailymotion، Reddit، SoundCloud اور 1000+ دوسری سائٹس
 - **🎬 Video** — کوالٹی: Best، 4K، 2K، 1080p، 720p، 480p، 360p — فارمیٹ: MP4، MKV، WEBM، MOV
 - **🎵 Audio only** — MP3، M4A، OPUS، OGG، WAV، FLAC، Original — کوالٹی 64 سے 320 kbps
 - **🎬+🎵 Video + Audio** — ایک ساتھ ویڈیو اور اس کی الگ آڈیو فائل

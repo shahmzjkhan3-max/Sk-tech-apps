@@ -1,0 +1,137 @@
+# Builds SK Downloader for Windows (SK-Downloader-Setup.exe) and Android (SK-Downloader.apk)
+# and publishes them as a GitHub Release of this (private) repository.
+#
+# Runs on every push to main, by hand (Actions -> Build apps -> Run workflow), and once a week
+# so the Windows app always carries a fresh yt-dlp (websites change often). The Android app
+# updates its own yt-dlp from Settings -> Update engine.
+#
+# Optional repository secrets (same key as SK Tech is fine), so new APKs install over old ones:
+#   ANDROID_KEYSTORE_BASE64   base64 of the .jks / .keystore file
+#   ANDROID_KEYSTORE_PASSWORD keystore and key password
+#   ANDROID_KEY_ALIAS         key alias (default: sktech)
+name: Build apps
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+  push:
+    branches: [main]
+    paths-ignore: ["**/*.md"]
+
+concurrency:
+  group: build-apps
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  VERSION: 1.0.${{ github.run_number }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Python packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+      - name: FFmpeg and Deno for Windows
+        shell: bash
+        run: |
+          mkdir -p ffmpeg tmp
+          curl -fsSL -o tmp/ffmpeg.zip https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip
+          unzip -q tmp/ffmpeg.zip -d tmp/ffmpeg
+          cp tmp/ffmpeg/*/bin/ffmpeg.exe tmp/ffmpeg/*/bin/ffprobe.exe ffmpeg/
+          curl -fsSL -o tmp/deno.zip https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip
+          unzip -q tmp/deno.zip -d ffmpeg
+          ls -la ffmpeg
+      - name: Build the program folder (PyInstaller)
+        run: >
+          pyinstaller --noconfirm --windowed --name "SK Downloader"
+          --icon windows/icon.ico --paths .
+          --add-data "templates;templates" --add-data "static;static"
+          --add-data "ffmpeg;ffmpeg" --add-data "windows/icon.ico;."
+          --collect-all yt_dlp --collect-all yt_dlp_ejs
+          windows/launcher.py
+      - name: Quick self-test
+        shell: bash
+        run: |
+          test -f "dist/SK Downloader/SK Downloader.exe"
+          ./ffmpeg/ffmpeg.exe -version | head -1
+          ./ffmpeg/deno.exe --version | head -1
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          $env:APP_VERSION = "${{ env.VERSION }}"
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: dist-installer/SK-Downloader-Setup.exe, if-no-files-found: error }
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+      - name: Create Android project
+        working-directory: mobile
+        run: |
+          npm install --no-audit --no-fund
+          npx cap add android
+          npx cap sync android
+          python3 scripts/patch-android.py ${{ github.run_number }} ${{ env.VERSION }}
+          rm -rf android/app/src/main/res/mipmap-anydpi-v26
+          cp -r icons/. android/app/src/main/res/
+      - name: Build APK
+        working-directory: mobile/android
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          chmod +x gradlew
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            ./gradlew assembleRelease --no-daemon \
+              -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.jks" \
+              -Pandroid.injected.signing.store.password="$KS_PASS" \
+              -Pandroid.injected.signing.key.alias="${KS_ALIAS:-sktech}" \
+              -Pandroid.injected.signing.key.password="$KS_PASS"
+            cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/SK-Downloader.apk"
+          else
+            echo "::warning::No signing key secret set - building a debug-signed APK."
+            ./gradlew assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/SK-Downloader.apk"
+          fi
+          ls -la "$GITHUB_WORKSPACE/SK-Downloader.apk"
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: SK-Downloader.apk, if-no-files-found: error }
+
+  release:
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: SK Downloader ${{ env.VERSION }}
+          make_latest: "true"
+          body: |
+            - **Windows (laptop/PC):** SK-Downloader-Setup.exe
+            - **Android (mobile):** SK-Downloader.apk
+          files: |
+            out/SK-Downloader-Setup.exe
+            out/SK-Downloader.apk

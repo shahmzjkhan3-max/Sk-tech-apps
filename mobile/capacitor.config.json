@@ -1,0 +1,6 @@
+{
+  "appId": "pk.sktech.downloader",
+  "appName": "SK Downloader",
+  "webDir": "www",
+  "android": { "allowMixedContent": false }
+}

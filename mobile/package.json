@@ -1,0 +1,13 @@
+{
+  "name": "sk-downloader-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SK Downloader Android app (Capacitor + yt-dlp on the phone)",
+  "dependencies": {
+    "@capacitor/android": "^8.3.0",
+    "@capacitor/cli": "^8.3.0",
+    "@capacitor/clipboard": "^8.0.1",
+    "@capacitor/core": "^8.3.0",
+    "capacitor-ytdl": "file:./ytdl-plugin"
+  }
+}

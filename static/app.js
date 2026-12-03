@@ -110,3 +110,34 @@ async function tick() {
   setTimeout(tick, busy ? 1000 : 4000);
 }
 tick();
+
+// "Save" asks where to put the file (folder + name) in Chrome / Edge; other browsers use their normal download.
+document.addEventListener("click", async (e) => {
+  const a = e.target.closest('a[href^="/files/"]');
+  if (!a || !window.showSaveFilePicker) return;
+  e.preventDefault();
+  const name = decodeURIComponent(a.getAttribute("href").slice(7));
+  const ext = name.includes(".") ? "." + name.split(".").pop().toLowerCase() : "";
+  let handle;
+  try {
+    handle = await window.showSaveFilePicker({
+      suggestedName: name,
+      types: ext ? [{ description: ext.slice(1).toUpperCase() + " file", accept: { "application/octet-stream": [ext] } }] : undefined,
+    });
+  } catch (err) {
+    if (err.name !== "AbortError") location.href = a.href; // picker not allowed: normal download
+    return;
+  }
+  const old = a.textContent;
+  a.textContent = "Saving…";
+  try {
+    const res = await fetch(a.href);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    await res.body.pipeTo(await handle.createWritable());
+    a.textContent = "✅ Saved";
+  } catch (err) {
+    a.textContent = old;
+    alert("Could not save: " + err.message);
+  }
+  setTimeout(() => (a.textContent = old), 3000);
+});

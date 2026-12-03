@@ -1,0 +1,10 @@
+{
+  "name": "capacitor-ytdl",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Runs yt-dlp + FFmpeg on the phone (youtubedl-android) for SK Downloader",
+  "main": "index.js",
+  "files": ["android/src/main/", "android/build.gradle", "index.js"],
+  "capacitor": { "android": { "src": "android" } },
+  "peerDependencies": { "@capacitor/core": ">=8.0.0" }
+}

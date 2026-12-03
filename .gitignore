@@ -3,3 +3,9 @@ downloads/
 venv/
 __pycache__/
 .termux-ready
+mobile/node_modules/
+mobile/android/
+build/
+dist/
+dist-installer/
+*.spec

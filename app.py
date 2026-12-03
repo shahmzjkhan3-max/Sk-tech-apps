@@ -1,6 +1,6 @@
 """SK Video Downloader - a private, login-protected video downloader.
 
-Downloads videos and audio from YouTube, Facebook, TikTok and Instagram using yt-dlp.
+Downloads videos and audio from YouTube, Facebook, TikTok, Instagram and 1000+ other sites using yt-dlp.
 Runs on Windows, Mac, Linux, Android (Termux) or a cloud server; open it from any
 phone or computer browser and install it to the home screen.
 """
@@ -12,6 +12,7 @@ import re
 import secrets
 import shutil
 import socket
+import sys
 import sqlite3
 import threading
 import time
@@ -31,6 +32,9 @@ from werkzeug.security import check_password_hash, generate_password_hash
 import yt_dlp
 
 BASE_DIR = Path(__file__).resolve().parent
+# inside the Windows .exe (PyInstaller) templates/static are unpacked to sys._MEIPASS
+RES_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR))
+FFMPEG_LOCATION = os.environ.get("FFMPEG_LOCATION")  # folder with ffmpeg(.exe), set by the Windows app
 DATA_DIR = Path(os.environ.get("DATA_DIR", BASE_DIR / "data")).resolve()
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", BASE_DIR / "downloads")).resolve()
 DB_PATH = DATA_DIR / "users.db"
@@ -39,13 +43,6 @@ SECRET_FILE = DATA_DIR / "secret.key"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
-# Only these platforms are accepted.
-ALLOWED_HOSTS = {
-    "youtube.com", "youtu.be", "youtube-nocookie.com",
-    "facebook.com", "fb.watch", "fb.com",
-    "tiktok.com",
-    "instagram.com",
-}
 
 QUALITY_FORMATS = {
     "best": "bv*+ba/b",
@@ -90,7 +87,7 @@ def load_secret_key() -> bytes:
     return key
 
 
-app = Flask(__name__)
+app = Flask(__name__, template_folder=str(RES_DIR / "templates"), static_folder=str(RES_DIR / "static"))
 app.config.update(
     SECRET_KEY=load_secret_key(),
     SESSION_COOKIE_NAME="skvd",
@@ -241,6 +238,14 @@ def template_globals():
 
 
 @app.before_request
+def local_only_guard():
+    """Windows app: other devices are refused until 'Allow my phone' is switched on."""
+    if app.config.get("LOCAL_ONLY") and request.remote_addr not in ("127.0.0.1", "::1"):
+        return ("Phone access is switched off. Tick “Allow my phone” in the SK Downloader window "
+                "on your computer.", 403)
+
+
+@app.before_request
 def check_csrf():
     if request.method == "POST":
         sent = request.form.get("csrf") or request.headers.get("X-CSRF-Token", "")
@@ -328,8 +333,20 @@ def is_allowed_url(url: str) -> bool:
         return False
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return False
-    host = parsed.hostname.lower()
-    return any(host == h or host.endswith("." + h) for h in ALLOWED_HOSTS)
+    host = parsed.hostname.lower().rstrip(".")
+    # Any public website yt-dlp supports, but never this computer or the home/office network.
+    if host == "localhost" or host.endswith((".local", ".localhost", ".internal", ".lan", ".home")):
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (socket.gaierror, UnicodeError):
+        return True  # yt-dlp will report that the site cannot be reached
+    import ipaddress
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if not ip.is_global:
+            return False
+    return True
 
 
 def valid_password(pw: str) -> str | None:
@@ -675,7 +692,7 @@ def manifest():
 
 @app.route("/sw.js")
 def service_worker():
-    resp = send_from_directory(BASE_DIR / "static", "sw.js", mimetype="text/javascript")
+    resp = send_from_directory(RES_DIR / "static", "sw.js", mimetype="text/javascript")
     resp.headers["Cache-Control"] = "no-cache"
     return resp
 
@@ -720,6 +737,8 @@ def run_download(job_id: str, url: str, mode: str, quality: str,
         "updatetime": False,  # file date = download date
         "max_filesize": 4 * 1024 ** 3,  # 4 GB safety limit
     }
+    if FFMPEG_LOCATION:
+        base["ffmpeg_location"] = FFMPEG_LOCATION
     name = "%(title).80s [%(id)s]"
     # each job works in its own temp folder so it never touches older downloads
     work = DOWNLOAD_DIR / ".tmp" / job_id
@@ -791,7 +810,7 @@ def api_download():
             or afmt not in AUDIO_FORMATS or abr not in AUDIO_BITRATES):
         return jsonify(error="Invalid option"), 400
     if not is_allowed_url(url):
-        return jsonify(error="Only YouTube, Facebook, TikTok and Instagram links are allowed."), 400
+        return jsonify(error="Please paste a normal public video link (https://…)."), 400
     job_id = uuid.uuid4().hex
     with jobs_lock:
         jobs[job_id] = {"id": job_id, "url": url, "status": "queued", "percent": 0,

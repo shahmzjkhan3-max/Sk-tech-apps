@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<title>SK Downloader</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!-- PIN lock (optional, set in Settings) -->
+<div id="lock" hidden>
+  <div class="lock-box">
+    <img src="icon.png" alt="" width="72" height="72">
+    <h2>SK Downloader</h2>
+    <p class="muted" id="lock-msg">Enter your PIN</p>
+    <input id="lock-pin" type="password" inputmode="numeric" maxlength="8" autocomplete="off">
+    <button class="btn" id="lock-go">Unlock</button>
+  </div>
+</div>
+
+<header>
+  <div class="brand"><img src="icon.png" alt="" width="30" height="30"> SK <b>Downloader</b></div>
+  <button class="link" id="open-settings" aria-label="Settings">⚙️</button>
+</header>
+
+<main>
+  <section class="card">
+    <label for="url">Video link <span class="urdu">— ویڈیو کا لنک</span></label>
+    <div class="url-row">
+      <input id="url" type="url" inputmode="url" placeholder="https://… (YouTube, Facebook, Instagram, TikTok, X, Vimeo…)" autocomplete="off">
+      <button class="btn ghost" id="paste" type="button">📋 Paste</button>
+    </div>
+    <div class="pills" id="modes">
+      <label class="pill"><input type="radio" name="mode" value="video" checked> 🎬 Video</label>
+      <label class="pill"><input type="radio" name="mode" value="audio"> 🎵 Audio</label>
+      <label class="pill"><input type="radio" name="mode" value="both"> 🎬+🎵 Both</label>
+    </div>
+    <div class="grid">
+      <label id="q-box">Quality
+        <select id="quality">
+          <option value="best">Best available</option><option value="2160">4K</option><option value="1440">2K</option>
+          <option value="1080">1080p</option><option value="720" selected>720p</option><option value="480">480p</option><option value="360">360p (small)</option>
+        </select></label>
+      <label id="c-box">Video format
+        <select id="container"><option value="mp4">MP4</option><option value="mkv">MKV</option><option value="webm">WEBM</option></select></label>
+      <label id="a-box" hidden>Audio format
+        <select id="afmt"><option value="mp3">MP3</option><option value="m4a">M4A</option><option value="opus">OPUS</option><option value="wav">WAV</option><option value="flac">FLAC</option><option value="best">Original</option></select></label>
+      <label id="b-box" hidden>Audio quality
+        <select id="abr"><option value="320">320 kbps</option><option value="192" selected>192 kbps</option><option value="128">128 kbps</option></select></label>
+    </div>
+    <button class="btn big" id="go">⬇ Download</button>
+    <p class="small muted" id="engine">Starting the downloader…</p>
+  </section>
+
+  <section class="card" id="jobs-card" hidden>
+    <h3>Downloading</h3>
+    <ul class="list" id="jobs"></ul>
+  </section>
+
+  <section class="card">
+    <h3>My downloads</h3>
+    <ul class="list" id="files"><li class="muted">Nothing yet. Paste a link, or tap <b>Share</b> on a video in YouTube / Facebook / Instagram / TikTok and choose <b>SK Downloader</b>.</li></ul>
+  </section>
+</main>
+
+<!-- settings -->
+<div id="settings" class="sheet" hidden>
+  <div class="card">
+    <h3>Settings</h3>
+    <label>When a download is ready
+      <select id="save-mode">
+        <option value="ask">Ask me where to save it (choose folder &amp; name)</option>
+        <option value="auto">Save to Download/SK Downloader automatically</option>
+      </select></label>
+    <label>App lock PIN (optional)
+      <input id="pin-new" type="password" inputmode="numeric" maxlength="8" placeholder="4–8 digits, empty = no lock"></label>
+    <div class="actions">
+      <button class="btn" id="save-settings">Save</button>
+      <button class="btn ghost" id="update-engine">🔄 Update engine</button>
+      <button class="btn ghost" id="close-settings">Close</button>
+    </div>
+    <p class="small muted" id="settings-msg"></p>
+    <p class="small muted">Downloads work for YouTube, Facebook, Instagram, TikTok, X/Twitter, Vimeo, Dailymotion, Reddit, SoundCloud and 1000+ other sites. Private videos that need a login cannot be downloaded. Only download videos you have the right to keep.</p>
+  </div>
+</div>
+
+<div id="toast" role="status"></div>
+<script src="app.js"></script>
+</body>
+</html>
