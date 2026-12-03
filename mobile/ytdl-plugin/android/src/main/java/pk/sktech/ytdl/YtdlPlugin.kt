@@ -3,6 +3,7 @@ package pk.sktech.ytdl
 import android.app.Activity
 import android.content.ContentValues
 import android.content.Intent
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -32,8 +33,11 @@ import java.util.concurrent.Executors
 @CapacitorPlugin(name = "Ytdl")
 class YtdlPlugin : Plugin() {
     private val worker = Executors.newSingleThreadExecutor() // one download at a time
+    private val editor = Executors.newSingleThreadExecutor() // one edit at a time, alongside downloads
+    private val cancelledEdits = java.util.Collections.synchronizedSet(HashSet<String>())
     @Volatile private var ready = false
     private var sharedText: String? = null
+    private var openedFile: JSObject? = null
 
     // ---------- links shared from YouTube / Facebook / any app ----------
     override fun load() {
@@ -46,6 +50,15 @@ class YtdlPlugin : Plugin() {
     }
 
     private fun readShare(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
+            // "Open with SK Downloader" on a video / audio file
+            val uri = intent.data!!
+            val o = JSObject().put("uri", uri.toString()).put("mime", intent.type ?: context.contentResolver.getType(uri))
+                .put("name", displayName(uri) ?: uri.lastPathSegment)
+            openedFile = o
+            notifyListeners("opened", o, true)
+            return
+        }
         if (intent?.action != Intent.ACTION_SEND) return
         val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
         sharedText = text
@@ -58,7 +71,162 @@ class YtdlPlugin : Plugin() {
         sharedText = null
     }
 
+    @PluginMethod
+    fun takeOpened(call: PluginCall) {
+        call.resolve(openedFile ?: JSObject())
+        openedFile = null
+    }
+
+    // ---------- secure browser ----------
+    @PluginMethod
+    fun openBrowser(call: PluginCall) {
+        val intent = Intent(context, BrowserActivity::class.java)
+            .putExtra("url", call.getString("url"))
+            .putExtra("private", call.getBoolean("private", true))
+        startActivityForResult(call, intent, "onBrowserDone")
+    }
+
+    @ActivityCallback
+    private fun onBrowserDone(call: PluginCall?, result: ActivityResult) {
+        val data = result.data
+        call?.resolve(JSObject().put("url", data?.getStringExtra("url")).put("title", data?.getStringExtra("title")))
+    }
+
+    // ---------- player ----------
+    @PluginMethod
+    fun play(call: PluginCall) {
+        val target = call.getString("uri") ?: return call.reject("No file")
+        val uri = if (target.startsWith("/")) Uri.fromFile(File(target)) else Uri.parse(target)
+        val intent = Intent(context, PlayerActivity::class.java)
+            .putExtra("uri", uri.toString())
+            .putExtra("title", call.getString("title") ?: "")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivityForResult(call, intent, "onPlayerDone")
+    }
+
+    @ActivityCallback
+    private fun onPlayerDone(call: PluginCall?, result: ActivityResult) {
+        call?.resolve(JSObject().put("error", result.data?.getStringExtra("error")))
+    }
+
+    /** Pick any video / audio file on the phone. */
+    @PluginMethod
+    fun pickMedia(call: PluginCall) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("video/*", "audio/*"))
+        }
+        startActivityForResult(call, intent, "onMediaPicked")
+    }
+
+    @ActivityCallback
+    private fun onMediaPicked(call: PluginCall?, result: ActivityResult) {
+        if (call == null) return
+        val uri = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || uri == null) { call.resolve(JSObject()); return }
+        try {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (e: Exception) { /* not all pickers allow it */ }
+        call.resolve(JSObject().put("uri", uri.toString()).put("name", displayName(uri) ?: "file")
+            .put("mime", context.contentResolver.getType(uri)))
+    }
+
+    /** Length in seconds and whether there is a picture (for the editor). */
+    @PluginMethod
+    fun mediaInfo(call: PluginCall) {
+        val target = call.getString("uri") ?: return call.reject("No file")
+        editor.execute {
+            val r = MediaMetadataRetriever()
+            try {
+                if (target.startsWith("/")) r.setDataSource(target) else r.setDataSource(context, Uri.parse(target))
+                val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                val video = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes"
+                call.resolve(JSObject().put("duration", ms / 1000.0).put("video", video)
+                    .put("width", r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH))
+                    .put("height", r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)))
+            } catch (e: Exception) {
+                call.resolve(JSObject().put("duration", 0).put("video", true))
+            } finally {
+                try { r.release() } catch (e: Exception) {}
+            }
+        }
+    }
+
+    // ---------- editor (FFmpeg) ----------
+    @PluginMethod
+    fun encoders(call: PluginCall) {
+        editor.execute {
+            try {
+                ensureReady()
+                call.resolve(JSObject().put("list", JSArray(Ffmpeg.encoders(context).toList())))
+            } catch (e: Exception) {
+                call.reject("FFmpeg could not start: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * uri (content:// or a file path), args (FFmpeg options with "{in}" / "{out}"), ext, name, id,
+     * duration (expected output length, for the progress bar). Result: {path, name, size, mime}.
+     */
+    @PluginMethod
+    fun edit(call: PluginCall) {
+        val src = call.getString("uri") ?: return call.reject("No file")
+        val id = call.getString("id") ?: System.currentTimeMillis().toString()
+        val args = call.getArray("args", JSArray())!!.toList<String>()
+        val ext = call.getString("ext") ?: "mp4"
+        val name = (call.getString("name") ?: "edited").replace(Regex("[\\\\/:*?\"<>|]"), "_").take(80)
+        val expected = call.getDouble("duration") ?: 0.0
+        call.setKeepAlive(false)
+        editor.execute {
+            val dir = File(context.cacheDir, "edit/$id")
+            var copiedFile: File? = null
+            try {
+                ensureReady()
+                dir.deleteRecursively(); dir.mkdirs()
+                val input: File = if (src.startsWith("/")) File(src) else {
+                    val uri = Uri.parse(src)
+                    val inName = (displayName(uri) ?: "input").replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                    val f = File(dir, "in_$inName")
+                    context.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+                    copiedFile = f
+                    f
+                }
+                val out = File(dir, "$name.$ext")
+                val full = args.map { when (it) { "{in}" -> input.absolutePath; "{out}" -> out.absolutePath; else -> it } }
+                var last = -1
+                val err = Ffmpeg.run(context, id, full, expected) { pct ->
+                    if (pct.toInt() != last) {
+                        last = pct.toInt()
+                        notifyListeners("editProgress", JSObject().put("id", id).put("percent", pct))
+                    }
+                }
+                if (cancelledEdits.remove(id)) throw CancelledEdit()
+                if (err != null || !out.exists() || out.length() == 0L) throw Exception(err ?: "No file was made")
+                call.resolve(JSObject().put("path", out.absolutePath).put("name", out.name)
+                    .put("size", out.length()).put("mime", mimeOf(out.name)))
+            } catch (e: CancelledEdit) {
+                dir.deleteRecursively(); call.reject("Cancelled")
+            } catch (e: Exception) {
+                dir.deleteRecursively(); call.reject(e.message ?: "Editing failed")
+            } finally {
+                copiedFile?.delete()
+            }
+        }
+    }
+
+    @PluginMethod
+    fun cancelEdit(call: PluginCall) {
+        val id = call.getString("id") ?: return call.reject("No id")
+        cancelledEdits.add(id)
+        call.resolve(JSObject().put("cancelled", Ffmpeg.cancel(id)))
+    }
+
+    private class CancelledEdit : Exception()
+
     // ---------- engine ----------
+    @Synchronized
     private fun ensureReady() {
         if (ready) return
         YoutubeDL.init(context)

@@ -5,6 +5,7 @@ Usage: python3 scripts/patch-android.py <versionCode> <versionName>
   libraries must be unpacked on install (extractNativeLibs + legacy packaging).
 - Only real phone CPUs (arm64 / arm32) to keep the APK smaller.
 - "Share -> SK Downloader" from YouTube, Facebook, TikTok, Instagram, browsers...
+- "Open with -> SK Downloader" for any video / audio file (built-in player).
 """
 import re
 import sys
@@ -32,6 +33,14 @@ share = """
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
             </intent-filter>"""
 if "android.intent.action.SEND" not in m:
     # first intent-filter belongs to MainActivity (the launcher one)

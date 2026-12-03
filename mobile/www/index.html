@@ -25,6 +25,12 @@
 </header>
 
 <main>
+  <section class="tools">
+    <button class="tool" id="t-browser"><span>🌐</span>Browser</button>
+    <button class="tool" id="t-player"><span>▶</span>Player</button>
+    <button class="tool" id="t-editor"><span>✂</span>Editor</button>
+  </section>
+
   <section class="card">
     <label for="url">Video link <span class="urdu">— ویڈیو کا لنک</span></label>
     <div class="url-row">
@@ -53,6 +59,13 @@
     <p class="small muted" id="engine">Starting the downloader…</p>
   </section>
 
+  <section class="card" id="edit-card" hidden>
+    <h3>Editing</h3>
+    <div class="small" id="ec-state"></div>
+    <div class="bar"><div id="ec-bar" style="width:0%"></div></div>
+    <div class="row-actions"><button class="btn ghost sm" id="ec-cancel">Cancel</button></div>
+  </section>
+
   <section class="card" id="jobs-card" hidden>
     <h3>Downloading</h3>
     <ul class="list" id="jobs"></ul>
@@ -73,6 +86,7 @@
         <option value="ask">Ask me where to save it (choose folder &amp; name)</option>
         <option value="auto">Save to Download/SK Downloader automatically</option>
       </select></label>
+    <label class="pill check"><input type="checkbox" id="private-mode"> 🕶 Private browsing (forget history &amp; logins when the browser closes)</label>
     <label>App lock PIN (optional)
       <input id="pin-new" type="password" inputmode="numeric" maxlength="8" placeholder="4–8 digits, empty = no lock"></label>
     <div class="actions">
@@ -82,6 +96,45 @@
     </div>
     <p class="small muted" id="settings-msg"></p>
     <p class="small muted">Downloads work for YouTube, Facebook, Instagram, TikTok, X/Twitter, Vimeo, Dailymotion, Reddit, SoundCloud and 1000+ other sites. Private videos that need a login cannot be downloaded. Only download videos you have the right to keep.</p>
+  </div>
+</div>
+
+<!-- editor -->
+<div id="editor" class="sheet" hidden>
+  <div class="card">
+    <h3>✂ Edit</h3>
+    <p class="small"><b id="ed-name"></b><br><span class="muted" id="ed-info"></span></p>
+    <label>What do you want to do?
+      <select id="ed-op">
+        <option value="trim">✂ Cut — keep only a part</option>
+        <option value="convert">🔄 Change format (MP4, MP3, MKV, GIF…)</option>
+        <option value="audio">🎵 Take the sound out as MP3</option>
+        <option value="compress">📉 Make the file smaller</option>
+        <option value="mute">🔇 Remove the sound</option>
+        <option value="rotate">🔁 Rotate / flip</option>
+        <option value="speed">⏩ Faster / slower</option>
+        <option value="volume">🔊 Louder / quieter</option>
+      </select></label>
+    <div class="grid" id="ed-trim">
+      <label>Start (min:sec)<input id="ed-start" value="0:00" inputmode="decimal"></label>
+      <label>End (min:sec)<input id="ed-end" inputmode="decimal"></label>
+    </div>
+    <label class="pill check" id="ed-fast-box"><input type="checkbox" id="ed-fast" checked> Fast cut (same quality; start may move by a second)</label>
+    <label id="ed-fmt-box">New format<select id="ed-fmt"></select></label>
+    <label id="ed-size-box">New size
+      <select id="ed-size"><option value="1080">1080p</option><option value="720" selected>720p (good for WhatsApp)</option><option value="480">480p</option><option value="360">360p (smallest)</option></select></label>
+    <label id="ed-rot-box">Turn
+      <select id="ed-rot"><option value="transpose=1">↻ 90° right</option><option value="transpose=2">↺ 90° left</option><option value="transpose=1,transpose=1">180° (upside down)</option><option value="hflip">⇋ Mirror</option></select></label>
+    <label id="ed-speed-box">Speed
+      <select id="ed-speed"><option value="0.5">0.5× (slow)</option><option value="0.75">0.75×</option><option value="1.25">1.25×</option><option value="1.5" selected>1.5×</option><option value="2">2× (fast)</option></select></label>
+    <label id="ed-vol-box">Volume
+      <select id="ed-vol"><option value="0.5">50% (quieter)</option><option value="1.5">150%</option><option value="2" selected>200% (louder)</option><option value="3">300%</option></select></label>
+    <div class="actions">
+      <button class="btn" id="ed-go">✔ Start</button>
+      <button class="btn ghost" id="ed-play">▶ Play</button>
+      <button class="btn ghost" id="ed-close">Close</button>
+    </div>
+    <p class="small muted">The original file is not changed — a new file is made and you choose where to save it.</p>
   </div>
 </div>
 

@@ -187,11 +187,14 @@ function renderFiles() {
     const act = li.querySelector(".row-actions");
     const btn = (t, fn, cls = "ghost") => { const b = document.createElement("button"); b.className = `btn ${cls} sm`; b.textContent = t; b.onclick = fn; act.append(b); };
     const update = (patch) => { const all = store.get("files", []); all[i] = { ...all[i], ...patch }; store.set("files", all); renderFiles(); };
+    const src = f.pending ? f.path : f.uri;
+    btn("▶ Play", () => playFile({ uri: src, name: f.name }), "");
+    btn("✂ Edit", () => openEditor({ uri: src, name: f.name }));
     if (f.pending) {
       btn("💾 Save as…", async () => { const r = await Ytdl.saveAs({ path: f.path }).catch((e) => toast(String(e.message || e))); if (r?.saved) { update({ pending: false, path: null, uri: r.uri, name: r.name, where: "the folder you chose" }); toast(`✅ Saved: ${r.name}`); } }, "");
       btn("Save to Downloads", async () => { const r = await Ytdl.saveToDownloads({ path: f.path }); update({ pending: false, path: null, uri: r.uri, where: r.where }); toast(`✅ Saved in ${r.where}`); });
     } else {
-      btn("▶ Open", () => Ytdl.open({ uri: f.uri, mime: f.mime }).catch((e) => toast(String(e.message || e))), "");
+      btn("Open with…", () => Ytdl.open({ uri: f.uri, mime: f.mime }).catch((e) => toast(String(e.message || e))));
       btn("Share", () => Ytdl.share({ uri: f.uri, mime: f.mime }).catch((e) => toast(String(e.message || e))));
     }
     btn("✕", () => { const all = store.get("files", []); all.splice(i, 1); store.set("files", all); renderFiles(); if (!all.length) location.reload(); });
@@ -219,10 +222,15 @@ $("#paste").onclick = async () => {
 };
 
 // ---------- settings ----------
-$("#open-settings").onclick = () => { $("#save-mode").value = store.get("saveMode", "ask"); $("#settings").hidden = false; };
+$("#open-settings").onclick = () => {
+  $("#save-mode").value = store.get("saveMode", "ask");
+  $("#private-mode").checked = store.get("private", true);
+  $("#settings").hidden = false;
+};
 $("#close-settings").onclick = () => ($("#settings").hidden = true);
 $("#save-settings").onclick = async () => {
   store.set("saveMode", $("#save-mode").value);
+  store.set("private", $("#private-mode").checked);
   const pin = $("#pin-new").value.trim();
   if (pin) {
     if (!/^\d{4,8}$/.test(pin)) { $("#settings-msg").textContent = "PIN must be 4–8 digits."; return; }
@@ -248,6 +256,205 @@ async function updateEngine(manual) {
   }
 }
 
+// ---------- tools: browser, player, editor ----------
+const extOf = (name) => (String(name).match(/\.([a-z0-9]{2,5})$/i)?.[1] || "").toLowerCase();
+const baseOf = (name) => String(name).replace(/\.[a-z0-9]{2,5}$/i, "");
+const AUDIO_EXT = ["mp3", "m4a", "aac", "wav", "flac", "opus", "ogg", "oga", "wma", "amr"];
+
+$("#t-browser").onclick = async () => {
+  if (!native) return toast("Install the SK Downloader app to use the browser.");
+  const r = await Ytdl.openBrowser({ private: store.get("private", true) }).catch((e) => toast(String(e.message || e)));
+  if (r?.url) {
+    $("#url").value = r.url;
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    toast("Link ready — choose Video or Audio and tap ⬇ Download.");
+  }
+};
+$("#t-player").onclick = async () => {
+  if (!native) return toast("Install the SK Downloader app to use the player.");
+  const f = await Ytdl.pickMedia().catch(() => null);
+  if (f?.uri) playFile({ uri: f.uri, name: f.name });
+};
+$("#t-editor").onclick = async () => {
+  if (!native) return toast("Install the SK Downloader app to use the editor.");
+  const f = await Ytdl.pickMedia().catch(() => null);
+  if (f?.uri) openEditor({ uri: f.uri, name: f.name });
+};
+
+/** Plays in the built-in player; formats the phone can't decode are converted with FFmpeg first. */
+async function playFile(f) {
+  const r = await Ytdl.play({ uri: f.uri, title: f.name }).catch((e) => ({ error: String(e.message || e) }));
+  if (!r?.error) return;
+  if (r.error !== "unsupported") return toast("Could not play: " + r.error);
+  if (!confirm(`Your phone cannot play “${f.name}” directly.\n\nConvert it now (on this phone) and play it?`)) return;
+  const info = await Ytdl.mediaInfo({ uri: f.uri }).catch(() => ({ video: true, duration: 0 }));
+  const ext = info.video === false ? "m4a" : "mp4";
+  const args = ext === "mp4"
+    ? ["-i", "{in}", "-map", "0:v:0", "-map", "0:a:0?", ...(await vEnc(23)), "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "{out}"]
+    : ["-i", "{in}", "-vn", "-c:a", "aac", "-b:a", "192k", "{out}"];
+  const out = await runEdit({ uri: f.uri, args, ext, name: baseOf(f.name) + "_playable", duration: info.duration, label: "Converting to play" });
+  if (out) {
+    await Ytdl.play({ uri: out.path, title: f.name }).catch(() => {});
+    if (confirm("Keep the converted copy (it plays everywhere)?")) await deliver(out);
+  }
+}
+
+// ----- editor -----
+let edFile = null, edInfo = { duration: 0, video: true }, encList = null;
+
+async function encoders() {
+  if (!encList) encList = (await Ytdl.encoders().catch(() => ({ list: [] }))).list || [];
+  return encList;
+}
+/** Best H.264 encoder this phone's FFmpeg has. */
+async function vEnc(crf) {
+  const e = await encoders();
+  if (e.includes("libx264")) return ["-c:v", "libx264", "-preset", "veryfast", "-crf", String(crf), "-pix_fmt", "yuv420p"];
+  if (e.includes("h264_mediacodec")) return ["-c:v", "h264_mediacodec", "-b:v", crf >= 28 ? "1500k" : "5M"];
+  return ["-c:v", "mpeg4", "-q:v", crf >= 28 ? "6" : "3"];
+}
+function aEncFor(ext) {
+  return {
+    mp3: ["-c:a", "libmp3lame", "-q:a", "2"], wav: ["-c:a", "pcm_s16le"], flac: ["-c:a", "flac"],
+    opus: ["-c:a", "libopus", "-b:a", "128k"], webm: ["-c:a", "libopus", "-b:a", "128k"],
+    ogg: ["-c:a", "libvorbis", "-q:a", "5"], avi: ["-c:a", "libmp3lame", "-q:a", "3"],
+  }[ext] || ["-c:a", "aac", "-b:a", "192k"];
+}
+function secs(t) {
+  const parts = String(t).trim().split(":").map(Number);
+  if (parts.some((n) => isNaN(n))) return NaN;
+  return parts.reduce((a, n) => a * 60 + n, 0);
+}
+const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+async function openEditor(f) {
+  if (!native) return;
+  edFile = f;
+  $("#ed-name").textContent = f.name;
+  $("#ed-info").textContent = "Reading the file…";
+  $("#editor").hidden = false;
+  edInfo = await Ytdl.mediaInfo({ uri: f.uri }).catch(() => ({ duration: 0, video: true }));
+  if (AUDIO_EXT.includes(extOf(f.name))) edInfo.video = false;
+  $("#ed-info").textContent = `${edInfo.video ? "🎬 Video" : "🎵 Audio"}${edInfo.duration ? " · " + clock(edInfo.duration) : ""}${edInfo.width ? ` · ${edInfo.width}×${edInfo.height}` : ""}`;
+  $("#ed-start").value = "0:00";
+  $("#ed-end").value = edInfo.duration ? clock(edInfo.duration) : "";
+  // formats this phone's FFmpeg can make
+  const e = await encoders();
+  const fmts = edInfo.video
+    ? ["mp4", "mkv", "mov", "avi", ...(e.includes("libvpx-vp9") ? ["webm"] : []), "gif", "mp3", "m4a", "wav", "flac", ...(e.includes("libopus") ? ["opus"] : []), ...(e.includes("libvorbis") ? ["ogg"] : [])]
+    : ["mp3", "m4a", "wav", "flac", ...(e.includes("libopus") ? ["opus"] : []), ...(e.includes("libvorbis") ? ["ogg"] : [])];
+  $("#ed-fmt").innerHTML = fmts.map((x) => `<option value="${x}">${x.toUpperCase()}</option>`).join("");
+  for (const o of $("#ed-op").options) o.hidden = !edInfo.video && ["audio", "compress", "mute", "rotate"].includes(o.value);
+  if ($("#ed-op").selectedOptions[0]?.hidden) $("#ed-op").value = "trim";
+  syncEditor();
+}
+function syncEditor() {
+  const op = $("#ed-op").value;
+  $("#ed-trim").hidden = op !== "trim";
+  $("#ed-fast-box").hidden = op !== "trim";
+  $("#ed-fmt-box").hidden = op !== "convert";
+  $("#ed-size-box").hidden = op !== "compress";
+  $("#ed-rot-box").hidden = op !== "rotate";
+  $("#ed-speed-box").hidden = op !== "speed";
+  $("#ed-vol-box").hidden = op !== "volume";
+}
+$("#ed-op").onchange = syncEditor;
+$("#ed-close").onclick = () => ($("#editor").hidden = true);
+$("#ed-play").onclick = () => edFile && playFile(edFile);
+
+/** FFmpeg options for the chosen edit: {args, ext, name, duration}. */
+async function buildEdit() {
+  const op = $("#ed-op").value, inExt = extOf(edFile.name) || (edInfo.video ? "mp4" : "mp3"), base = baseOf(edFile.name);
+  const dur = edInfo.duration || 0, video = edInfo.video;
+  const keepExt = video ? (["mp4", "mkv", "mov", "webm", "avi"].includes(inExt) ? inExt : "mp4") : inExt;
+  const sameAudio = aEncFor(keepExt);
+  switch (op) {
+    case "trim": {
+      const a = secs($("#ed-start").value), b = $("#ed-end").value.trim() ? secs($("#ed-end").value) : dur;
+      if (isNaN(a) || isNaN(b) || b <= a) throw new Error("Check the start and end times (for example 0:15 and 1:30).");
+      const cut = ["-ss", String(a), "-to", String(b), "-i", "{in}"];
+      const args = $("#ed-fast").checked
+        ? [...cut, "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-avoid_negative_ts", "make_zero", "{out}"]
+        : [...cut, ...(video ? await vEnc(20) : []), ...sameAudio, ...(keepExt === "mp4" ? ["-movflags", "+faststart"] : []), "{out}"];
+      return { args, ext: keepExt, name: `${base}_cut`, duration: b - a };
+    }
+    case "convert": case "audio": {
+      const to = op === "audio" ? "mp3" : $("#ed-fmt").value;
+      const audioOnly = AUDIO_EXT.includes(to);
+      let args;
+      if (audioOnly) args = ["-i", "{in}", "-vn", ...aEncFor(to), "{out}"];
+      else if (to === "gif") args = ["-i", "{in}", "-vf", "fps=12,scale=480:-2:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse", "-loop", "0", "{out}"];
+      else if (to === "mkv") args = ["-i", "{in}", "-map", "0", "-c", "copy", "{out}"]; // MKV holds anything: no re-encoding
+      else if (to === "webm") args = ["-i", "{in}", "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "33", "-deadline", "realtime", "-cpu-used", "8", "-c:a", "libopus", "{out}"];
+      else if (to === "avi") args = ["-i", "{in}", "-c:v", "mpeg4", "-q:v", "3", ...aEncFor("avi"), "{out}"];
+      else args = ["-i", "{in}", ...(await vEnc(22)), ...aEncFor(to), "-movflags", "+faststart", "{out}"];
+      return { args, ext: to, name: base, duration: dur };
+    }
+    case "compress": {
+      const h = $("#ed-size").value;
+      return { args: ["-i", "{in}", "-vf", `scale=-2:'min(${h},ih)'`, ...(await vEnc(28)), "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "{out}"], ext: "mp4", name: `${base}_${h}p`, duration: dur };
+    }
+    case "mute":
+      return { args: ["-i", "{in}", "-map", "0:v", "-c", "copy", "-an", "{out}"], ext: keepExt, name: `${base}_nosound`, duration: dur };
+    case "rotate":
+      return { args: ["-i", "{in}", "-vf", $("#ed-rot").value, ...(await vEnc(20)), "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "{out}"], ext: "mp4", name: `${base}_rotated`, duration: dur };
+    case "speed": {
+      const sp = Number($("#ed-speed").value);
+      const args = video
+        ? ["-i", "{in}", "-vf", `setpts=PTS/${sp}`, "-af", `atempo=${sp}`, ...(await vEnc(21)), "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "{out}"]
+        : ["-i", "{in}", "-af", `atempo=${sp}`, ...sameAudio, "{out}"];
+      return { args, ext: video ? "mp4" : keepExt, name: `${base}_${sp}x`, duration: dur / sp };
+    }
+    case "volume": {
+      const v = $("#ed-vol").value;
+      const args = video
+        ? ["-i", "{in}", "-map", "0:v?", "-map", "0:a", "-c:v", "copy", "-af", `volume=${v}`, ...sameAudio, "{out}"]
+        : ["-i", "{in}", "-vn", "-af", `volume=${v}`, ...sameAudio, "{out}"];
+      return { args, ext: keepExt, name: `${base}_vol${Math.round(v * 100)}`, duration: dur };
+    }
+  }
+  throw new Error("Choose what to do");
+}
+
+$("#ed-go").onclick = async () => {
+  let job;
+  try { job = await buildEdit(); } catch (e) { return toast(e.message); }
+  $("#editor").hidden = true;
+  const out = await runEdit({ uri: edFile.uri, ...job, label: $("#ed-op").selectedOptions[0].textContent });
+  if (out) await deliver(out);
+};
+
+let editing = null;
+/** Runs one FFmpeg job with the progress card; returns the new file or null. */
+async function runEdit({ uri, args, ext, name, duration, label }) {
+  if (editing) { toast("Please wait — another edit is running."); return null; }
+  const id = "e" + Date.now();
+  editing = id;
+  $("#edit-card").hidden = false;
+  $("#ec-state").textContent = `${label}… 0%`;
+  $("#ec-bar").style.width = "0%";
+  $("#ec-cancel").onclick = () => Ytdl.cancelEdit({ id }).catch(() => {});
+  const h = await Ytdl.addListener("editProgress", (p) => {
+    if (p.id !== id) return;
+    $("#ec-bar").style.width = p.percent + "%";
+    $("#ec-state").textContent = `${label}… ${Math.floor(p.percent)}%`;
+  });
+  try {
+    const out = await Ytdl.edit({ uri, args, ext, name, id, duration: duration || 0 });
+    toast("✅ Done: " + out.name);
+    return out;
+  } catch (e) {
+    const msg = String(e?.message || e);
+    if (msg !== "Cancelled") alert("Editing failed:\n\n" + msg);
+    else toast("Cancelled");
+    return null;
+  } finally {
+    h?.remove?.();
+    editing = null;
+    $("#edit-card").hidden = true;
+  }
+}
+
 // ---------- start-up ----------
 (async () => {
   syncOptions();
@@ -262,6 +469,10 @@ async function updateEngine(manual) {
   };
   Ytdl.addListener("shared", (d) => useShared(d.text));
   Ytdl.takeShared().then((d) => d.text && useShared(d.text)).catch(() => {});
+  // "Open with → SK Downloader" on a video / audio file
+  const useOpened = (d) => d?.uri && playFile({ uri: d.uri, name: d.name || "Video" });
+  Ytdl.addListener("opened", useOpened);
+  Ytdl.takeOpened().then(useOpened).catch(() => {});
   try {
     const r = await Ytdl.init();
     $("#engine").textContent = `Engine ready · yt-dlp ${r.version}`;
