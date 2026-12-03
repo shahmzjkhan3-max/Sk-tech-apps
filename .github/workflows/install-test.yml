@@ -1,0 +1,51 @@
+# Installs released APKs on an Android emulator and prints the exact install result,
+# then opens the app and saves a screenshot + log. Run by hand: Actions -> Install test.
+name: Install test
+
+on:
+  workflow_dispatch:
+    inputs:
+      tags:
+        description: "Release tags to install, in order (space separated)"
+        default: "v1.0.3 v1.0.5"
+
+permissions:
+  contents: read
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Download APKs
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          for t in ${{ inputs.tags }}; do
+            gh release download "$t" -R "${{ github.repository }}" -p SK-Downloader.apk -O "app-$t.apk"
+            ls -la "app-$t.apk"
+          done
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Install on emulator (Android 14, ARM apps translated)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: |
+            adb shell getprop ro.product.cpu.abilist
+            for t in ${{ inputs.tags }}; do echo "=== install $t (fresh)"; adb uninstall pk.sktech.downloader || true; adb install "app-$t.apk" 2>&1 | tail -3; done
+            echo "=== update test: first then last"; adb uninstall pk.sktech.downloader || true; for t in ${{ inputs.tags }}; do adb install -r "app-$t.apk" 2>&1 | tail -2; done
+            adb logcat -c
+            adb shell monkey -p pk.sktech.downloader -c android.intent.category.LAUNCHER 1 || true
+            sleep 25
+            adb exec-out screencap -p > screen.png || true
+            adb logcat -d | grep -i -E "pk.sktech|AndroidRuntime|FATAL|Capacitor|ytdl|PackageManager" | tail -150 > log.txt || true
+            tail -60 log.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: install-test, path: "screen.png\nlog.txt", if-no-files-found: warn }
