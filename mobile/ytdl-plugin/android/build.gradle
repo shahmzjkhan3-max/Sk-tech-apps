@@ -2,6 +2,7 @@ ext {
     androidxAppCompatVersion = project.hasProperty('androidxAppCompatVersion') ? rootProject.ext.androidxAppCompatVersion : '1.7.1'
     ytdlVersion = '0.18.1'
     media3Version = '1.8.0'
+    androidxWebkitVersion = project.hasProperty('androidxWebkitVersion') ? rootProject.ext.androidxWebkitVersion : '1.14.0'
 }
 
 buildscript {
@@ -49,6 +50,7 @@ repositories {
 dependencies {
     implementation project(':capacitor-android')
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.webkit:webkit:$androidxWebkitVersion" // Tor proxy, WebRTC block
     // yt-dlp + Python and FFmpeg for Android (the same engine Seal and YTDLnis use)
     implementation "io.github.junkfood02.youtubedl-android:library:$ytdlVersion"
     implementation "io.github.junkfood02.youtubedl-android:ffmpeg:$ytdlVersion"

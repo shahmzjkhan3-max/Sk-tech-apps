@@ -110,7 +110,8 @@ async function pump() {
   if (job.cancelled) { st.textContent = "Cancelled"; finishJob(job); return; }
   st.textContent = "Getting video details…";
   try {
-    const res = await Ytdl.download({ url: job.url, id: job.id, args: job.args });
+    const args = store.get("dlTor", false) ? [...job.args, "--proxy", "socks5://127.0.0.1:9050"] : job.args;
+    const res = await Ytdl.download({ url: job.url, id: job.id, args });
     bar.style.width = "100%";
     st.textContent = "✅ Downloaded";
     for (const f of res.files) await deliver(f);
@@ -128,6 +129,7 @@ function finishJob() {
   pump();
 }
 function friendly(msg) {
+  if (/proxy|SOCKS|127\.0\.0\.1:9050/i.test(msg) && store.get("dlTor", false)) return "Tor is not running — open Orbot and tap START, or turn off “Download through Tor” in Settings.";
   if (/Unsupported URL/i.test(msg)) return "This website or link is not supported.";
   if (/private|login|sign in|cookies/i.test(msg)) return "This video is private or needs a login, so it cannot be downloaded.";
   if (/Unable to download webpage|timed out|Network|resolve/i.test(msg)) return "No internet or the site did not answer. Try again.";
@@ -224,13 +226,13 @@ $("#paste").onclick = async () => {
 // ---------- settings ----------
 $("#open-settings").onclick = () => {
   $("#save-mode").value = store.get("saveMode", "ask");
-  $("#private-mode").checked = store.get("private", true);
+  $("#dl-tor").checked = store.get("dlTor", false);
   $("#settings").hidden = false;
 };
 $("#close-settings").onclick = () => ($("#settings").hidden = true);
 $("#save-settings").onclick = async () => {
   store.set("saveMode", $("#save-mode").value);
-  store.set("private", $("#private-mode").checked);
+  store.set("dlTor", $("#dl-tor").checked);
   const pin = $("#pin-new").value.trim();
   if (pin) {
     if (!/^\d{4,8}$/.test(pin)) { $("#settings-msg").textContent = "PIN must be 4–8 digits."; return; }
@@ -263,7 +265,7 @@ const AUDIO_EXT = ["mp3", "m4a", "aac", "wav", "flac", "opus", "ogg", "oga", "wm
 
 $("#t-browser").onclick = async () => {
   if (!native) return toast("Install the SK Downloader app to use the browser.");
-  const r = await Ytdl.openBrowser({ private: store.get("private", true) }).catch((e) => toast(String(e.message || e)));
+  const r = await Ytdl.openBrowser({}).catch((e) => toast(String(e.message || e)));
   if (r?.url) {
     $("#url").value = r.url;
     window.scrollTo({ top: 0, behavior: "smooth" });

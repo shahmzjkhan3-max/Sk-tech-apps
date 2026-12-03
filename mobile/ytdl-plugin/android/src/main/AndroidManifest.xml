@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- to find and start the Orbot (Tor) app -->
+    <queries>
+        <package android:name="org.torproject.android" />
+    </queries>
     <application>
         <activity
             android:name="pk.sktech.ytdl.BrowserActivity"
