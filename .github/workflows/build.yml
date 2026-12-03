@@ -86,6 +86,7 @@ jobs:
         working-directory: mobile
         run: |
           npm install --no-audit --no-fund
+          cp node_modules/@capacitor/core/dist/capacitor.js www/
           npx cap add android
           npx cap sync android
           python3 scripts/patch-android.py ${{ github.run_number }} ${{ env.VERSION }}

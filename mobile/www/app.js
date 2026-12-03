@@ -1,10 +1,12 @@
 // SK Downloader (Android): UI for the Ytdl plugin (yt-dlp + FFmpeg on the phone).
 "use strict";
 const $ = (s) => document.querySelector(s);
-const Cap = window.Capacitor;
-const native = !!Cap?.isNativePlatform?.();
-const Ytdl = native ? Cap.registerPlugin("Ytdl") : null;
-const Clipboard = native ? Cap.registerPlugin("Clipboard") : null;
+// capacitor.js (copied from @capacitor/core at build time) provides registerPlugin
+const core = window.capacitorExports || {};
+const Cap = core.Capacitor || window.Capacitor;
+const native = !!Cap?.isNativePlatform?.() && typeof core.registerPlugin === "function";
+const Ytdl = native ? core.registerPlugin("Ytdl") : null;
+const Clipboard = native ? core.registerPlugin("Clipboard") : null;
 
 const store = {
   get: (k, d) => { try { return JSON.parse(localStorage.getItem("skd-" + k)) ?? d; } catch { return d; } },
