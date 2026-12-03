@@ -8,6 +8,9 @@ on:
       tags:
         description: "Release tags to install, in order (space separated)"
         default: "v1.0.3 v1.0.5"
+      api:
+        description: "Android API level (34 = Android 14, 35 = 15, 36 = 16)"
+        default: "36"
 
 permissions:
   contents: read
@@ -28,10 +31,10 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - name: Install on emulator (Android 14, ARM apps translated)
+      - name: Install on emulator (ARM apps translated)
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: ${{ inputs.api }}
           target: google_apis
           arch: x86_64
           disable-animations: true
