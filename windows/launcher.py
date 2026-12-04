@@ -9,6 +9,7 @@ import os
 import socket
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
 
@@ -76,12 +77,18 @@ def main():
     import tkinter as tk
     from tkinter import messagebox
 
+    import remote
+    remote.make_dpi_aware()  # real pixels for the phone remote (before any window)
+    minimized = "--minimized" in sys.argv
     start()
-    webbrowser.open(URL)
+    if not minimized:
+        webbrowser.open(URL)
 
     root = tk.Tk()
     root.title(APP_NAME)
-    root.geometry("440x380")
+    scale = max(1.0, root.winfo_fpixels("1i") / 96)
+    root.tk.call("tk", "scaling", scale * 96 / 72)  # points -> pixels on high-DPI screens
+    root.geometry(f"{int(460 * scale)}x{int(660 * scale)}")
     root.resizable(False, False)
     try:
         root.iconbitmap(str(BUNDLE / "icon.ico"))
@@ -143,13 +150,242 @@ def main():
                    command=toggle_phone).pack(pady=(8, 0))
     info.pack(pady=4)
 
+    remote_ui = RemoteSection(root, tk, messagebox)
+
     def quit_app():
-        if messagebox.askokcancel(APP_NAME, "Stop SK Downloader? Running downloads will stop."):
+        if messagebox.askokcancel(APP_NAME, "Stop SK Downloader? Running downloads and the phone remote will stop."):
+            remote_ui.stop()
             root.destroy()
 
+    def close_window():
+        if remote_ui.store.enabled:
+            root.iconify()  # keep the phone remote reachable; "Quit" really stops it
+        else:
+            quit_app()
+
     tk.Button(root, text="Quit", width=12, command=quit_app).pack(side="bottom", pady=10)
-    root.protocol("WM_DELETE_WINDOW", quit_app)
+    root.protocol("WM_DELETE_WINDOW", close_window)
+    if minimized:
+        root.iconify()
     root.mainloop()
+
+
+class RemoteSection:
+    """“📱 Phone remote” part of the window: see and control this computer from the phone app."""
+
+    RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+    def __init__(self, root, tk, messagebox):
+        import queue
+
+        import remote
+        self.root, self.tk, self.mb, self.remote = root, tk, messagebox, remote
+        self.store = remote.Store(DATA / "remote.json")
+        self.server = None
+        self.asks = queue.Queue()
+        self.bar = None
+        box = tk.LabelFrame(root, text=" 📱 Phone remote — see & control this computer ", padx=8, pady=6)
+        box.pack(fill="x", padx=12, pady=(10, 0))
+        self.on = tk.BooleanVar(value=self.store.enabled)
+        tk.Checkbutton(box, text="Let my phone see and control this computer", variable=self.on,
+                       command=self.toggle).pack(anchor="w")
+        row = tk.Frame(box)
+        tk.Button(row, text="Set password…", command=self.set_password).pack(side="left", padx=3)
+        tk.Button(row, text="Paired phones…", command=self.phones).pack(side="left", padx=3)
+        row.pack(pady=4)
+        self.boot = tk.BooleanVar(value=self.starts_with_windows())
+        tk.Checkbutton(box, text="Start SK Downloader when Windows starts", variable=self.boot,
+                       command=self.toggle_boot).pack(anchor="w")
+        self.info = tk.Label(box, text="", fg="#0b5cd5", wraplength=400, justify="left")
+        self.info.pack(anchor="w", pady=(4, 0))
+        self.status = tk.Label(box, text="", fg="#555", wraplength=400, justify="left")
+        self.status.pack(anchor="w")
+        if self.store.enabled:
+            self.start()
+        self.show_info()
+        root.after(200, self.poll)
+
+    # ---- server on / off
+    def start(self):
+        if self.server and self.server.running:
+            return True
+        self.server = self.remote.RemoteServer(self.store, self.remote.MssScreen(), self.remote.WinInput(), self,
+                                                audio=self.remote.WasapiAudio())
+        try:
+            self.server.start()
+            return True
+        except OSError as e:
+            self.server = None
+            self.mb.showerror(APP_NAME, f"The phone remote could not start (port {self.remote.PORT} is busy?):\n{e}")
+            return False
+
+    def stop(self):
+        if self.server:
+            self.server.stop()
+            self.server = None
+        self.hide_bar()
+
+    def toggle(self):
+        if self.on.get():
+            if not self.store.has_password():
+                self.set_password()
+                if not self.store.has_password():
+                    self.on.set(False)
+                    return
+            if not self.start():
+                self.on.set(False)
+                return
+            self.store.set_enabled(True)
+        else:
+            self.store.set_enabled(False)
+            self.stop()
+        self.show_info()
+
+    def show_info(self):
+        if not self.store.enabled:
+            self.info.config(text="Off. Turn it on, set a password, then open SK Downloader on your phone → 🖥 Remote.")
+            return
+        ips = self.remote.lan_addresses()
+        tail = [ip for ip in ips if ip.startswith("100.")]
+        text = (f"On. Computer name: {self.store.name}\n"
+                f"Address: {', '.join(ips) or 'not connected to a network'}\n"
+                "Phone on the same Wi-Fi finds it by itself.")
+        if tail:
+            text += f"\nFrom anywhere (Tailscale): {', '.join(tail)}"
+        else:
+            text += "\nFrom outside (mobile data): install Tailscale on this computer and the phone."
+        self.info.config(text=text)
+
+    # ---- password & phones
+    def set_password(self):
+        from tkinter import simpledialog
+        pw = simpledialog.askstring(APP_NAME, "New remote password (at least 6 characters).\n"
+                                    "The phone asks for it only once, when it is paired:", show="•", parent=self.root)
+        if pw is None:
+            return
+        if len(pw) < 6:
+            self.mb.showerror(APP_NAME, "Use at least 6 characters.")
+            return
+        again = simpledialog.askstring(APP_NAME, "Type the password again:", show="•", parent=self.root)
+        if again != pw:
+            self.mb.showerror(APP_NAME, "The two passwords are different.")
+            return
+        self.store.set_password(pw)
+        self.mb.showinfo(APP_NAME, "Password saved. Phones that are already paired keep working.")
+
+    def phones(self):
+        tk = self.tk
+        win = tk.Toplevel(self.root)
+        win.title("Paired phones")
+        lb = tk.Listbox(win, width=46, height=8)
+        lb.pack(padx=10, pady=8)
+        items = self.store.phones()
+        for p in items:
+            lb.insert("end", f"{p['name']}  ·  paired {time.strftime('%d %b %Y', time.localtime(p.get('added', 0)))}")
+        if not items:
+            lb.insert("end", "No phone paired yet.")
+
+        def remove():
+            sel = lb.curselection()
+            if not sel or not items:
+                return
+            p = items[sel[0]]
+            if self.mb.askyesno(APP_NAME, f"Remove “{p['name']}”? It will need the password and your OK again.", parent=win):
+                self.store.remove_phone(p["pub"])
+                for s in list(self.server.sessions if self.server else []):
+                    if s.pub_hex == p["pub"]:
+                        s.close()
+                win.destroy()
+                self.phones()
+
+        tk.Button(win, text="Remove selected phone", command=remove).pack(pady=(0, 10))
+
+    # ---- start with Windows
+    def starts_with_windows(self):
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.RUN_KEY) as k:
+                winreg.QueryValueEx(k, APP_NAME)
+                return True
+        except OSError:
+            return False
+
+    def toggle_boot(self):
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+                if self.boot.get():
+                    winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, f'"{sys.executable}" --minimized')
+                else:
+                    winreg.DeleteValue(k, APP_NAME)
+        except OSError as e:
+            self.mb.showerror(APP_NAME, f"Could not change the Windows start-up setting:\n{e}")
+
+    # ---- called from the server's threads
+    def ask_allow(self, phone_name, code, ip):
+        import threading
+        done, answer = threading.Event(), []
+        self.asks.put((phone_name, code, ip, done, answer))
+        done.wait(90)
+        return bool(answer and answer[0])
+
+    def connected(self, session):
+        self.asks.put(("refresh",))
+
+    def disconnected(self, session):
+        self.asks.put(("refresh",))
+
+    def poll(self):
+        try:
+            while True:
+                item = self.asks.get_nowait()
+                if item[0] == "refresh":
+                    self.refresh_bar()
+                    continue
+                phone_name, code, ip, done, answer = item
+                self.root.deiconify()
+                self.root.lift()
+                self.root.attributes("-topmost", True)
+                ok = self.mb.askyesno(
+                    APP_NAME,
+                    f"Phone “{phone_name}” ({ip}) wants to SEE and CONTROL this computer.\n\n"
+                    f"Code on the phone must be:  {code}\n\n"
+                    "Allow only if this is YOUR phone and the code matches.",
+                    icon="warning", parent=self.root)
+                self.root.attributes("-topmost", False)
+                answer.append(ok)
+                done.set()
+        except Exception:  # noqa: BLE001 - queue empty
+            pass
+        self.root.after(200, self.poll)
+
+    def refresh_bar(self):
+        sessions = list(self.server.sessions) if self.server else []
+        if not sessions:
+            self.hide_bar()
+            self.status.config(text="")
+            return
+        names = ", ".join(sorted({s.name for s in sessions}))
+        self.status.config(text=f"Connected now: {names}")
+        tk = self.tk
+        if self.bar is None:
+            bar = tk.Toplevel(self.root)
+            bar.overrideredirect(True)
+            bar.attributes("-topmost", True)
+            bar.configure(bg="#b91c1c")
+            self.bar_label = tk.Label(bar, bg="#b91c1c", fg="white", font=("Segoe UI", 10, "bold"))
+            self.bar_label.pack(side="left", padx=(10, 6), pady=4)
+            tk.Button(bar, text="Disconnect", command=lambda: self.server and self.server.disconnect_all()).pack(side="left", padx=(0, 6), pady=3)
+            self.bar = bar
+        self.bar_label.config(text=f"📱 {names} is seeing this screen")
+        self.bar.update_idletasks()
+        w = self.bar.winfo_reqwidth()
+        self.bar.geometry(f"+{(self.root.winfo_screenwidth() - w) // 2}+0")
+
+    def hide_bar(self):
+        if self.bar is not None:
+            self.bar.destroy()
+            self.bar = None
 
 
 if __name__ == "__main__":

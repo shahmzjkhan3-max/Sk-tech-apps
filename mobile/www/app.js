@@ -335,6 +335,10 @@ $("#t-browser").onclick = async () => {
     toast("Link ready — choose Video or Audio and tap ⬇ Download.");
   }
 };
+$("#t-remote").onclick = async () => {
+  if (!native) return toast("Install the SK Downloader app to use the remote.");
+  await Ytdl.openRemote().catch((e) => toast(String(e.message || e)));
+};
 $("#t-player").onclick = async () => {
   if (!native) return toast("Install the SK Downloader app to use the player.");
   const f = await Ytdl.pickMedia().catch(() => null);

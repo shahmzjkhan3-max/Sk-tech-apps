@@ -89,6 +89,13 @@ class YtdlPlugin : Plugin() {
         openedFile = null
     }
 
+    // ---------- remote: see & control your computers ----------
+    @PluginMethod
+    fun openRemote(call: PluginCall) {
+        activity.startActivity(Intent(context, RemoteActivity::class.java))
+        call.resolve()
+    }
+
     // ---------- secure browser ----------
     @PluginMethod
     fun openBrowser(call: PluginCall) {
