@@ -40,6 +40,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller mss pillow cryptography PyAudioWPatch  # last four: phone remote (screen, crypto, sound)
+          pip install "PySide6-WebEngine>=6.8"  # SK Browser (Chromium engine)
       - name: FFmpeg and Deno for Windows
         shell: bash
         run: |
@@ -52,6 +53,9 @@ jobs:
           ls -la ffmpeg
       - name: Phone remote self-test (real Windows)
         run: python windows/selftest_remote.py
+      - name: SK Browser self-test (real Windows)
+        env: { SK_SELFTEST_OUT: "${{ runner.temp }}/browser-src.json" }
+        run: python windows/browser.py --selftest
       - name: Build the program folder (PyInstaller)
         run: >
           pyinstaller --noconfirm --windowed --name "SK Downloader"
@@ -60,6 +64,7 @@ jobs:
           --add-data "ffmpeg;ffmpeg" --add-data "windows/icon.ico;."
           --collect-all yt_dlp --collect-all yt_dlp_ejs
           --collect-all pyaudiowpatch --hidden-import mss --hidden-import remote
+          --hidden-import browser --hidden-import PySide6.QtWebEngineWidgets --hidden-import PySide6.QtNetwork
           windows/launcher.py
       - name: Quick self-test
         shell: bash
@@ -68,7 +73,16 @@ jobs:
           ls "dist/SK Downloader/_internal" | grep -i -E "^(cryptography|pyaudiowpatch|PIL)$" | tee found.txt  # packages with binaries
           test "$(wc -l < found.txt)" -ge 3
           ./ffmpeg/ffmpeg.exe -version | head -1
+          ls "dist/SK Downloader/_internal/PySide6" | grep -i -E "QtWebEngineProcess|Qt6WebEngineCore" | tee qt.txt
+          test "$(wc -l < qt.txt)" -ge 2
           ./ffmpeg/deno.exe --version | head -1
+      - name: SK Browser self-test (packed .exe)
+        shell: pwsh
+        run: |
+          $env:SK_SELFTEST_OUT = "$env:RUNNER_TEMP\browser-exe.json"
+          $p = Start-Process -FilePath "dist\SK Downloader\SK Downloader.exe" -ArgumentList "--browser","--selftest" -Wait -PassThru
+          Get-Content $env:SK_SELFTEST_OUT -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { Get-Content "$env:APPDATA\SK Downloader\log.txt" -Tail 40 -ErrorAction SilentlyContinue; exit 1 }
       - name: Installer (Inno Setup)
         shell: pwsh
         run: |

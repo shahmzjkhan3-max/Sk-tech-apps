@@ -65,6 +65,25 @@ def free_port(start=5000):
 PORT = free_port()
 URL = f"http://localhost:{PORT}"
 downloader.app.config["LOCAL_ONLY"] = True  # phones are refused until the user allows them
+LOCAL_TOKEN = __import__("secrets").token_urlsafe(32)  # SK Browser proves with it that it runs on this computer
+downloader.app.config["LOCAL_TOKEN"] = LOCAL_TOKEN
+
+
+def open_browser(url=""):
+    """Starts SK Browser (a separate window/process; a second call opens the link in the same window)."""
+    import subprocess
+    env = dict(os.environ, SK_LOCAL_URL=f"http://127.0.0.1:{PORT}", SK_LOCAL_TOKEN=LOCAL_TOKEN,
+               SK_DOWNLOAD_DIR=str(downloader.DOWNLOAD_DIR))
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable, "--browser"]
+    else:
+        cmd = [sys.executable, str(Path(__file__).resolve()), "--browser"]
+    if url:
+        cmd.append(url)
+    subprocess.Popen(cmd, env=env, close_fds=True)
+
+
+downloader.app.config["OPEN_BROWSER"] = open_browser
 
 
 def start():
@@ -74,6 +93,9 @@ def start():
 
 
 def main():
+    if "--browser" in sys.argv:  # SK Browser window (started by open_browser)
+        import browser
+        sys.exit(browser.main(sys.argv[1:]))
     import tkinter as tk
     from tkinter import messagebox
 
@@ -97,7 +119,9 @@ def main():
     tk.Label(root, text="⬇ " + APP_NAME, font=("Segoe UI", 16, "bold")).pack(pady=(16, 2))
     tk.Label(root, text="is running on this computer", fg="#555").pack()
     tk.Button(root, text="Open SK Downloader", font=("Segoe UI", 11), width=26,
-              command=lambda: webbrowser.open(URL)).pack(pady=(14, 6))
+              command=lambda: webbrowser.open(URL)).pack(pady=(14, 4))
+    tk.Button(root, text="🌐 SK Browser (private, with ⬇ Download)", font=("Segoe UI", 10), width=34,
+              command=open_browser).pack(pady=(0, 6))
     folder = tk.Label(root, text="", fg="#555", wraplength=390)
 
     def show_folder():
