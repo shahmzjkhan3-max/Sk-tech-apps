@@ -43,19 +43,29 @@ function syncOptions() {
   $("#q-box").hidden = $("#c-box").hidden = m === "audio";
   $("#a-box").hidden = m === "video";
   $("#b-box").hidden = m === "video" || ["wav", "flac", "best"].includes($("#afmt").value);
+  $("#s-box").hidden = m === "audio";
+  $("#lang-note").hidden = !$("#alang").value && !$("#subs").value;
 }
-document.querySelectorAll("input[name=mode], #afmt").forEach((e) => e.addEventListener("change", syncOptions));
+document.querySelectorAll("input[name=mode], #afmt, #alang, #subs").forEach((e) => e.addEventListener("change", syncOptions));
 
 function videoArgs() {
-  const q = $("#quality").value, c = $("#container").value;
-  const f = q === "best" ? "bv*+ba/b" : `bv*[height<=${q}]+ba/b[height<=${q}]/b`;
-  const args = ["-f", f, "--merge-output-format", c];
+  const q = $("#quality").value, c = $("#container").value, lang = $("#alang").value;
+  const v = q === "best" ? "bv*" : `bv*[height<=${q}]`, any = q === "best" ? "b" : `b[height<=${q}]/b`;
+  let f = `${v}+ba/${any}`;
+  const args = [];
+  if (lang === "all") { f = `${v}+mergeall[vcodec=none]/${f}`; args.push("--audio-multistreams"); }
+  else if (lang) f = `${v}+ba[language^=${lang}]/${f}`;
+  args.push("-f", f, "--merge-output-format", c);
   if (c === "mp4") args.push("-S", "vcodec:h264,acodec:m4a"); // plays on every phone
+  const subs = $("#subs").value;
+  if (subs === "all") args.push("--write-subs", "--sub-langs", "all,-live_chat", "--embed-subs");
+  else if (subs) args.push("--write-subs", "--write-auto-subs", "--sub-langs", subs.split(",").map((l) => `${l}.*,${l}`).join(","), "--embed-subs");
   return args;
 }
 function audioArgs() {
-  const a = $("#afmt").value;
-  const args = ["-f", "ba/b", "-x", "--audio-format", a];
+  const a = $("#afmt").value, lang = $("#alang").value;
+  const f = lang && lang !== "all" ? `ba[language^=${lang}]/ba/b` : "ba/b";
+  const args = ["-f", f, "-x", "--audio-format", a];
   if (!["wav", "flac", "best"].includes(a)) args.push("--audio-quality", $("#abr").value + "K");
   return args;
 }
@@ -223,16 +233,34 @@ $("#paste").onclick = async () => {
   } catch { toast("Could not read the clipboard — long-press the box and choose Paste."); }
 };
 
+// ---------- theme ----------
+const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+function applyTheme(theme = store.get("theme", "system"), accent = store.get("accent", "blue")) {
+  const t = theme === "system" ? (darkQuery.matches ? "dark" : "light") : theme;
+  document.documentElement.dataset.theme = t;
+  document.documentElement.dataset.accent = accent;
+  document.querySelector('meta[name="theme-color"]').content = t === "light" ? "#ffffff" : "#0f172a";
+}
+applyTheme();
+darkQuery.addEventListener?.("change", () => applyTheme());
+// preview while choosing
+["#theme", "#accent"].forEach((s) => $(s).addEventListener("change", () => applyTheme($("#theme").value, $("#accent").value)));
+
 // ---------- settings ----------
 $("#open-settings").onclick = () => {
+  $("#theme").value = store.get("theme", "system");
+  $("#accent").value = store.get("accent", "blue");
   $("#save-mode").value = store.get("saveMode", "ask");
   $("#dl-tor").checked = store.get("dlTor", false);
   $("#settings").hidden = false;
 };
-$("#close-settings").onclick = () => ($("#settings").hidden = true);
+$("#close-settings").onclick = () => { $("#settings").hidden = true; applyTheme(); };
 $("#save-settings").onclick = async () => {
   store.set("saveMode", $("#save-mode").value);
   store.set("dlTor", $("#dl-tor").checked);
+  store.set("theme", $("#theme").value);
+  store.set("accent", $("#accent").value);
+  applyTheme();
   const pin = $("#pin-new").value.trim();
   if (pin) {
     if (!/^\d{4,8}$/.test(pin)) { $("#settings-msg").textContent = "PIN must be 4–8 digits."; return; }

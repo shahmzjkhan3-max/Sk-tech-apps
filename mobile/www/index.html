@@ -54,7 +54,12 @@
         <select id="afmt"><option value="mp3">MP3</option><option value="m4a">M4A</option><option value="opus">OPUS</option><option value="wav">WAV</option><option value="flac">FLAC</option><option value="best">Original</option></select></label>
       <label id="b-box" hidden>Audio quality
         <select id="abr"><option value="320">320 kbps</option><option value="192" selected>192 kbps</option><option value="128">128 kbps</option></select></label>
+      <label id="l-box">Audio language
+        <select id="alang"><option value="">Video's own (default)</option><option value="all">🌐 All languages it has</option><option value="en">English</option><option value="ur">Urdu</option><option value="hi">Hindi</option><option value="ar">Arabic</option><option value="pa">Punjabi</option><option value="bn">Bengali</option><option value="fa">Persian</option><option value="tr">Turkish</option><option value="es">Spanish</option><option value="fr">French</option><option value="de">German</option><option value="ru">Russian</option><option value="id">Indonesian</option><option value="zh">Chinese</option><option value="ja">Japanese</option><option value="ko">Korean</option></select></label>
+      <label id="s-box">Captions
+        <select id="subs"><option value="">None</option><option value="en">English</option><option value="ur">Urdu</option><option value="en,ur">English + Urdu</option><option value="hi">Hindi</option><option value="ar">Arabic</option><option value="all">All the video has (not auto)</option></select></label>
     </div>
+    <p class="small muted" id="lang-note" hidden>Languages and captions work when the site offers them (YouTube often does). Captions are put inside the video — turn them on in the player with <b>CC</b>.</p>
     <button class="btn big" id="go">⬇ Download</button>
     <p class="small muted" id="engine">Starting the downloader…</p>
   </section>
@@ -87,6 +92,22 @@
         <option value="auto">Save to Download/SK Downloader automatically</option>
       </select></label>
     <label class="pill check"><input type="checkbox" id="dl-tor"> 🧅 Download through Tor too (hides your IP; needs Orbot running; slower, and some sites like YouTube may refuse)</label>
+    <div class="grid">
+      <label>🎨 App theme
+        <select id="theme">
+          <option value="system">Same as phone</option>
+          <option value="dark">Dark</option>
+          <option value="light">Light</option>
+        </select></label>
+      <label>Colour
+        <select id="accent">
+          <option value="blue">Blue</option>
+          <option value="green">Green</option>
+          <option value="purple">Purple</option>
+          <option value="orange">Orange</option>
+          <option value="pink">Pink</option>
+        </select></label>
+    </div>
     <p class="small muted">Browser settings (Tor, private mode, ad block, WebRTC…) are in the browser's ⋮ menu.</p>
     <label>App lock PIN (optional)
       <input id="pin-new" type="password" inputmode="numeric" maxlength="8" placeholder="4–8 digits, empty = no lock"></label>

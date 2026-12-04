@@ -1,13 +1,23 @@
 package pk.sktech.ytdl
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
-import android.media.AudioManager
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
+import android.media.audiofx.BassBoost
+import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.Virtualizer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
@@ -16,72 +26,127 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.widget.Button
 import android.widget.FrameLayout
-import android.os.Handler
-import android.os.Looper
-import android.graphics.drawable.GradientDrawable
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
+import java.util.Locale
 
 /**
  * Full-screen video / audio player (Media3 ExoPlayer): MP4, MKV, WEBM, MOV, AVI, FLV, TS, 3GP,
- * MP3, M4A, AAC, OPUS, OGG, FLAC, WAV, AMR... Seek, speed, audio / subtitle tracks from the
- * gear button. Gestures: double-tap left / right = 10 s back / forward, slide left-right = seek,
- * slide up-down on the left = brightness, on the right = volume. If the phone cannot decode a file, it closes with "unsupported" and the app
- * offers to convert it with FFmpeg and play the converted copy.
+ * MP3, M4A, AAC, OPUS, OGG, FLAC, WAV, AMR...
+ * Top bar: picture size, audio language, captions (built-in tracks or a subtitle file, size),
+ * sound effects (equalizer, bass, surround, loudness), speed.
+ * Gestures: double-tap left / right = 10 s back / forward, slide sideways = seek, slide up/down
+ * left = brightness, right = volume, press and hold = 2x speed until the finger is lifted.
+ * Remembers where each file was stopped and asks to continue or start over.
+ * If the phone cannot decode a file it closes with "unsupported" and the app converts it.
  */
 @OptIn(UnstableApi::class)
 class PlayerActivity : Activity() {
     private var player: ExoPlayer? = null
-    private var position = 0L
+    private lateinit var view: PlayerView
     private lateinit var hint: TextView
+    private lateinit var speedButton: Button
     private val ui = Handler(Looper.getMainLooper())
     private val hideHint = Runnable { hint.visibility = View.GONE }
+    private val prefs by lazy { getSharedPreferences("sk_player", Context.MODE_PRIVATE) }
+    private val resume by lazy { getSharedPreferences("sk_resume", Context.MODE_PRIVATE) }
+    private lateinit var mediaUri: Uri
+    private var subtitleUri: Uri? = null
+    private var subtitleName = ""
+    private var askedResume = false
+    private var speed = 1f
+    private var holdFast = false
+
+    // sound effects (kept so they can be changed and released)
+    private var eq: Equalizer? = null
+    private var bass: BassBoost? = null
+    private var virt: Virtualizer? = null
+    private var loud: LoudnessEnhancer? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        position = savedInstanceState?.getLong("pos") ?: 0L
-        val uri = Uri.parse(intent.getStringExtra("uri") ?: return finish())
+        mediaUri = Uri.parse(intent.getStringExtra("uri") ?: return finish())
         val title = intent.getStringExtra("title") ?: ""
+        val startAt = savedInstanceState?.getLong("pos") ?: -1L
+        if (startAt >= 0) askedResume = true
 
         val renderers = DefaultRenderersFactory(this)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             .setEnableDecoderFallback(true) // try other decoders before giving up
         val p = ExoPlayer.Builder(this, renderers).build()
         player = p
-        val view = PlayerView(this).apply {
+        // remembered choices
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().apply {
+            prefs.getString("audioLang", null)?.let { setPreferredAudioLanguage(it) }
+            prefs.getString("textLang", null)?.let { setPreferredTextLanguage(it) }
+            setTrackTypeDisabled(C.TRACK_TYPE_TEXT, prefs.getBoolean("captionsOff", false))
+        }.build()
+
+        view = PlayerView(this).apply {
             this.player = p
             keepScreenOn = true
             setShowNextButton(false); setShowPreviousButton(false)
             setShowSubtitleButton(true)
             setBackgroundColor(Color.BLACK)
+            resizeMode = prefs.getInt("resize", AspectRatioFrameLayout.RESIZE_MODE_FIT)
         }
+        styleCaptions()
+
+        // ----- top bar: title + option buttons -----
         val label = TextView(this).apply {
-            text = title; setTextColor(Color.WHITE); textSize = 15f; maxLines = 2
-            setShadowLayer(4f, 0f, 0f, Color.BLACK); setPadding(dp(16), dp(14), dp(16), dp(10))
+            text = title; setTextColor(Color.WHITE); textSize = 15f; maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setShadowLayer(4f, 0f, 0f, Color.BLACK); setPadding(dp(14), 0, dp(14), dp(4))
         }
-        view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> label.visibility = v })
+        speedButton = chip("⏩ 1x") { speedDialog() }
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), 0, dp(8), 0)
+            addView(chip("✕") { done(null) })
+            addView(chip("⛶ Size") { sizeDialog() })
+            addView(chip("🗣 Language") { audioDialog() })
+            addView(chip("CC Captions") { captionDialog() })
+            addView(chip("🎚 Sound") { soundDialog() })
+            addView(speedButton)
+        }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(12), 0, dp(10))
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.argb(200, 0, 0, 0), Color.TRANSPARENT))
+            addView(label)
+            addView(HorizontalScrollView(this@PlayerActivity).apply { isHorizontalScrollBarEnabled = false; addView(buttons) })
+        }
+        view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> top.visibility = v })
         hint = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 20f; visibility = View.GONE
+            setTextColor(Color.WHITE); textSize = 20f; visibility = View.GONE; gravity = Gravity.CENTER
             setPadding(dp(18), dp(10), dp(18), dp(10))
             background = GradientDrawable().apply { setColor(Color.argb(170, 0, 0, 0)); cornerRadius = dp(14).toFloat() }
         }
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            addView(label, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
+            addView(top, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
             addView(hint, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
         }
-        setupGestures(view, p)
+        setupGestures(p)
         setContentView(root)
         hideSystemBars()
 
@@ -96,6 +161,9 @@ class PlayerActivity : Activity() {
                     PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
                     PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
                 )
+                if (subtitleUri != null && !unsupported) {
+                    toast("That subtitle file could not be read"); subtitleUri = null; load(p.currentPosition); return
+                }
                 done(if (unsupported) "unsupported" else (error.message ?: error.errorCodeName))
             }
 
@@ -105,19 +173,297 @@ class PlayerActivity : Activity() {
                     if (tracks.containsType(type) && !tracks.isTypeSupported(type)) { done("unsupported"); return }
                 }
             }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY && !askedResume) { askedResume = true; askResume(p) }
+                if (state == Player.STATE_ENDED) resume.edit().remove(key()).apply()
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) { applySound() }
         })
-        p.setMediaItem(MediaItem.fromUri(uri))
-        p.prepare()
-        if (position > 0) p.seekTo(position)
+        load(if (startAt >= 0) startAt else 0)
         p.playWhenReady = true
+        applySound()
     }
 
+    private fun load(position: Long) {
+        val p = player ?: return
+        val item = MediaItem.Builder().setUri(mediaUri).apply {
+            subtitleUri?.let { s ->
+                setSubtitleConfigurations(listOf(
+                    MediaItem.SubtitleConfiguration.Builder(s)
+                        .setMimeType(subtitleMime(subtitleName))
+                        .setLabel(subtitleName).setLanguage("und")
+                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
+                ))
+            }
+        }.build()
+        p.setMediaItem(item, position)
+        p.prepare()
+    }
+
+    // ---------- continue where you stopped ----------
+    private fun key() = "p:" + mediaUri.toString().takeLast(300)
+
+    private fun askResume(p: ExoPlayer) {
+        val saved = resume.getLong(key(), 0L)
+        val dur = p.duration
+        if (saved < 5_000 || (dur > 0 && saved > dur - 5_000)) return
+        p.pause()
+        AlertDialog.Builder(this)
+            .setTitle("Continue watching?")
+            .setMessage("You stopped at ${clock(saved)}${if (dur > 0) " of ${clock(dur)}" else ""}.")
+            .setPositiveButton("▶ Continue from ${clock(saved)}") { _, _ -> p.seekTo(saved); p.play() }
+            .setNegativeButton("⏮ Start over") { _, _ -> p.seekTo(0); p.play() }
+            .setOnCancelListener { p.play() }
+            .show()
+    }
+
+    private fun savePosition() {
+        val p = player ?: return
+        val pos = p.currentPosition
+        val dur = p.duration
+        if (p.playbackState == Player.STATE_ENDED || (dur > 0 && pos > dur - 5_000)) { resume.edit().remove(key()).apply(); return }
+        if (pos > 5_000) resume.edit().putLong(key(), pos).apply()
+        // keep the list small
+        if (resume.all.size > 300) resume.edit().clear().putLong(key(), pos).apply()
+    }
+
+    // ---------- picture size ----------
+    private fun sizeDialog() {
+        val modes = listOf(
+            "Fit to screen (whole picture)" to AspectRatioFrameLayout.RESIZE_MODE_FIT,
+            "Fill / zoom (no black bars, edges cut)" to AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+            "Stretch to screen" to AspectRatioFrameLayout.RESIZE_MODE_FILL,
+            "Fit width" to AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH,
+            "Fit height" to AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT,
+        )
+        val now = modes.indexOfFirst { it.second == view.resizeMode }
+        AlertDialog.Builder(this).setTitle("⛶ Picture size")
+            .setSingleChoiceItems(modes.map { it.first }.toTypedArray(), now) { d, i ->
+                view.resizeMode = modes[i].second
+                prefs.edit().putInt("resize", modes[i].second).apply()
+                d.dismiss()
+            }.show()
+    }
+
+    // ---------- audio language ----------
+    private class Choice(val label: String, val group: Tracks.Group?, val index: Int, val selected: Boolean)
+
+    private fun choices(type: Int): List<Choice> {
+        val p = player ?: return emptyList()
+        val out = mutableListOf<Choice>()
+        for (g in p.currentTracks.groups) {
+            if (g.type != type) continue
+            for (i in 0 until g.length) {
+                if (!g.isTrackSupported(i)) continue
+                val f = g.getTrackFormat(i)
+                val lang = f.language?.takeIf { it != "und" }?.let { Locale.forLanguageTag(it).getDisplayLanguage(Locale.ENGLISH).ifBlank { it } }
+                val extra = when {
+                    type == C.TRACK_TYPE_AUDIO && f.channelCount > 2 -> " · surround ${f.channelCount}ch"
+                    type == C.TRACK_TYPE_AUDIO && f.channelCount == 2 -> " · stereo"
+                    else -> ""
+                }
+                val name = listOfNotNull(f.label, lang).distinct().joinToString(" — ").ifBlank { "Track ${out.size + 1}" }
+                out.add(Choice(name + extra, g, i, g.isTrackSelected(i)))
+            }
+        }
+        return out
+    }
+
+    private fun audioDialog() {
+        val list = choices(C.TRACK_TYPE_AUDIO)
+        if (list.size <= 1) {
+            AlertDialog.Builder(this).setTitle("🗣 Language")
+                .setMessage(if (list.isEmpty()) "This file has no sound track." else "This video has only one language: ${list[0].label}.\n\nTip: when downloading, choose “Audio language → All languages” to get every language a video has.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        AlertDialog.Builder(this).setTitle("🗣 Audio language")
+            .setSingleChoiceItems(list.map { it.label }.toTypedArray(), list.indexOfFirst { it.selected }) { d, i ->
+                val c = list[i]
+                val p = player!!
+                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                    .setOverrideForType(TrackSelectionOverride(c.group!!.mediaTrackGroup, c.index)).build()
+                c.group.getTrackFormat(c.index).language?.let { prefs.edit().putString("audioLang", it).apply() }
+                d.dismiss()
+            }.show()
+    }
+
+    // ---------- captions ----------
+    private fun captionDialog() {
+        val p = player ?: return
+        val list = choices(C.TRACK_TYPE_TEXT)
+        val off = p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+        val labels = mutableListOf("Off")
+        labels += list.map { it.label }
+        labels += listOf("📂 Load a subtitle file (SRT, VTT, ASS)…", "🔠 Caption size")
+        val now = if (off) 0 else list.indexOfFirst { it.selected }.let { if (it < 0) -1 else it + 1 }
+        AlertDialog.Builder(this).setTitle("CC Captions" + if (list.isEmpty()) " (none in this file)" else "")
+            .setSingleChoiceItems(labels.toTypedArray(), now) { d, i ->
+                d.dismiss()
+                when {
+                    i == 0 -> {
+                        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+                        prefs.edit().putBoolean("captionsOff", true).apply()
+                    }
+                    i <= list.size -> {
+                        val c = list[i - 1]
+                        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .setOverrideForType(TrackSelectionOverride(c.group!!.mediaTrackGroup, c.index)).build()
+                        prefs.edit().putBoolean("captionsOff", false).apply()
+                        c.group.getTrackFormat(c.index).language?.let { prefs.edit().putString("textLang", it).apply() }
+                    }
+                    i == list.size + 1 -> pickSubtitle()
+                    else -> captionSizeDialog()
+                }
+            }.show()
+    }
+
+    private fun captionSizeDialog() {
+        val sizes = arrayOf("Small", "Normal", "Large", "Extra large")
+        val scales = floatArrayOf(0.8f, 1f, 1.3f, 1.7f)
+        val now = scales.indexOfFirst { it == prefs.getFloat("capScale", 1f) }
+        AlertDialog.Builder(this).setTitle("🔠 Caption size")
+            .setSingleChoiceItems(sizes, now) { d, i -> prefs.edit().putFloat("capScale", scales[i]).apply(); styleCaptions(); d.dismiss() }
+            .show()
+    }
+
+    /** White text on a dark box: readable on any picture. */
+    private fun styleCaptions() {
+        val sub: SubtitleView = view.subtitleView ?: return
+        sub.setApplyEmbeddedStyles(false)
+        sub.setStyle(CaptionStyleCompat(Color.WHITE, Color.argb(150, 0, 0, 0), Color.TRANSPARENT,
+            CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, Typeface.DEFAULT_BOLD))
+        sub.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * prefs.getFloat("capScale", 1f))
+    }
+
+    private fun pickSubtitle() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }
+        try { startActivityForResult(i, PICK_SUB) } catch (e: Exception) { toast("No file picker found") }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val u = data?.data
+        if (requestCode != PICK_SUB || resultCode != RESULT_OK || u == null) return
+        val name = try {
+            contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+        } catch (e: Exception) { null } ?: "subtitles.srt"
+        if (subtitleMime(name) == null) { toast("Choose an .srt, .vtt, .ass or .ttml file"); return }
+        subtitleUri = u; subtitleName = name
+        val p = player ?: return
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
+        prefs.edit().putBoolean("captionsOff", false).apply()
+        load(p.currentPosition)
+        p.play()
+        toast("Captions: $name")
+    }
+
+    private fun subtitleMime(name: String): String? = when (name.substringAfterLast('.', "").lowercase()) {
+        "srt" -> MimeTypes.APPLICATION_SUBRIP
+        "vtt", "webvtt" -> MimeTypes.TEXT_VTT
+        "ass", "ssa" -> MimeTypes.TEXT_SSA
+        "ttml", "xml", "dfxp" -> MimeTypes.APPLICATION_TTML
+        else -> null
+    }
+
+    // ---------- sound effects ----------
+    private fun applySound() {
+        val sid = player?.audioSessionId ?: return
+        if (sid == C.AUDIO_SESSION_ID_UNSET || sid == 0) return
+        releaseSound()
+        try {
+            val preset = prefs.getInt("eqPreset", -1)
+            if (preset >= 0) eq = Equalizer(0, sid).apply { if (preset < numberOfPresets) usePreset(preset.toShort()); enabled = true }
+        } catch (e: Exception) { }
+        try {
+            val b = prefs.getInt("bass", 0)
+            if (b > 0) bass = BassBoost(0, sid).apply { setStrength((b * 330).toShort()); enabled = true }
+        } catch (e: Exception) { }
+        try {
+            if (prefs.getBoolean("surround", false)) virt = Virtualizer(0, sid).apply { setStrength(800); enabled = true }
+        } catch (e: Exception) { }
+        try {
+            val l = prefs.getInt("boost", 0)
+            if (l > 0) loud = LoudnessEnhancer(sid).apply { setTargetGain(l * 500); enabled = true }
+        } catch (e: Exception) { }
+    }
+
+    private fun releaseSound() {
+        listOf(eq, bass, virt, loud).forEach { try { it?.release() } catch (e: Exception) { } }
+        eq = null; bass = null; virt = null; loud = null
+    }
+
+    private fun soundDialog() {
+        val items = arrayOf(
+            "🎼 Equalizer: " + presetName(prefs.getInt("eqPreset", -1)),
+            "🥁 Bass boost: " + LEVELS[prefs.getInt("bass", 0)],
+            "🎧 Surround (3D sound): " + if (prefs.getBoolean("surround", false)) "On" else "Off",
+            "📢 Volume boost: " + LEVELS[prefs.getInt("boost", 0)],
+            "↺ Reset all to normal",
+        )
+        AlertDialog.Builder(this).setTitle("🎚 Sound effects").setItems(items) { _, i ->
+            when (i) {
+                0 -> presetDialog()
+                1 -> levelDialog("🥁 Bass boost", "bass")
+                2 -> { prefs.edit().putBoolean("surround", !prefs.getBoolean("surround", false)).apply(); applySound(); soundDialog() }
+                3 -> levelDialog("📢 Volume boost (careful with headphones)", "boost")
+                4 -> { prefs.edit().putInt("eqPreset", -1).putInt("bass", 0).putBoolean("surround", false).putInt("boost", 0).apply(); applySound(); toast("Sound back to normal") }
+            }
+        }.show()
+    }
+
+    private fun presetNames(): List<String> = try {
+        val sid = player?.audioSessionId ?: 0
+        val e = Equalizer(0, sid)
+        val names = (0 until e.numberOfPresets).map { e.getPresetName(it.toShort()) }
+        e.release(); names
+    } catch (e: Exception) { emptyList() }
+
+    private fun presetName(i: Int) = if (i < 0) "Off (normal)" else presetNames().getOrNull(i) ?: "Off (normal)"
+
+    private fun presetDialog() {
+        val names = presetNames()
+        if (names.isEmpty()) { toast("This phone does not offer an equalizer"); return }
+        val all = listOf("Off (normal)") + names
+        AlertDialog.Builder(this).setTitle("🎼 Equalizer")
+            .setSingleChoiceItems(all.toTypedArray(), prefs.getInt("eqPreset", -1) + 1) { d, i ->
+                prefs.edit().putInt("eqPreset", i - 1).apply(); applySound(); d.dismiss(); soundDialog()
+            }.show()
+    }
+
+    private fun levelDialog(title: String, key: String) {
+        AlertDialog.Builder(this).setTitle(title)
+            .setSingleChoiceItems(LEVELS, prefs.getInt(key, 0)) { d, i ->
+                prefs.edit().putInt(key, i).apply(); applySound(); d.dismiss(); soundDialog()
+            }.show()
+    }
+
+    // ---------- speed ----------
+    private fun speedDialog() {
+        val speeds = floatArrayOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 3f)
+        AlertDialog.Builder(this).setTitle("⏩ Speed")
+            .setSingleChoiceItems(speeds.map { fmt(it) + "x" + if (it == 1f) " (normal)" else "" }.toTypedArray(), speeds.indexOfFirst { it == speed }) { d, i ->
+                setSpeed(speeds[i]); d.dismiss()
+            }.show()
+    }
+
+    private fun setSpeed(s: Float) {
+        speed = s
+        player?.setPlaybackSpeed(s)
+        speedButton.text = "⏩ ${fmt(s)}x"
+    }
+
+    private fun fmt(f: Float) = if (f == f.toInt().toFloat()) f.toInt().toString() else f.toString()
 
     // ---------- touch gestures ----------
     private enum class Drag { NONE, SEEK, BRIGHTNESS, VOLUME }
 
     @android.annotation.SuppressLint("ClickableViewAccessibility")
-    private fun setupGestures(view: PlayerView, p: ExoPlayer) {
+    private fun setupGestures(p: ExoPlayer) {
         val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val maxVol = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         var drag = Drag.NONE
@@ -153,7 +499,18 @@ class PlayerActivity : Activity() {
                 return true
             }
 
+            // press and hold: 2x speed until the finger is lifted
+            override fun onLongPress(e: MotionEvent) {
+                if (drag != Drag.NONE || !p.isPlaying) return
+                holdFast = true
+                p.setPlaybackSpeed(2f)
+                hint.text = "⏩⏩  2x"
+                hint.visibility = View.VISIBLE
+                ui.removeCallbacks(hideHint)
+            }
+
             override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+                if (holdFast) return true
                 val totalX = e2.x - startX
                 val totalY = e2.y - startY
                 if (drag == Drag.NONE) {
@@ -187,10 +544,12 @@ class PlayerActivity : Activity() {
                 return true
             }
         })
+        detector.setIsLongpressEnabled(true)
         view.setOnTouchListener { _, ev ->
             detector.onTouchEvent(ev)
-            if ((ev.action == MotionEvent.ACTION_UP || ev.action == MotionEvent.ACTION_CANCEL) && drag == Drag.SEEK) {
-                p.seekTo(target)
+            if (ev.action == MotionEvent.ACTION_UP || ev.action == MotionEvent.ACTION_CANCEL) {
+                if (holdFast) { holdFast = false; p.setPlaybackSpeed(speed); show("▶  ${fmt(speed)}x") }
+                if (drag == Drag.SEEK) p.seekTo(target)
                 drag = Drag.NONE
             }
             true
@@ -203,7 +562,6 @@ class PlayerActivity : Activity() {
 
     private fun show(text: String) {
         hint.text = text
-        hint.gravity = Gravity.CENTER
         hint.visibility = View.VISIBLE
         ui.removeCallbacks(hideHint)
         ui.postDelayed(hideHint, 800)
@@ -218,6 +576,7 @@ class PlayerActivity : Activity() {
     }
 
     private fun done(error: String?) {
+        savePosition()
         setResult(RESULT_OK, Intent().apply { if (error != null) putExtra("error", error) })
         finish()
     }
@@ -235,9 +594,23 @@ class PlayerActivity : Activity() {
         }
     }
 
+    private fun chip(label: String, onClick: () -> Unit) = Button(this).apply {
+        text = label; textSize = 13f; isAllCaps = false; setTextColor(Color.WHITE)
+        background = GradientDrawable().apply { setColor(Color.argb(120, 255, 255, 255)); cornerRadius = dp(18).toFloat() }
+        minHeight = dp(36); minimumHeight = dp(36); minWidth = 0; minimumWidth = 0
+        setPadding(dp(12), 0, dp(12), 0)
+        layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) }
+        setOnClickListener { onClick() }
+    }
+
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         out.putLong("pos", player?.currentPosition ?: 0L)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        savePosition()
     }
 
     override fun onStop() {
@@ -246,6 +619,7 @@ class PlayerActivity : Activity() {
     }
 
     override fun onDestroy() {
+        releaseSound()
         player?.release()
         player = null
         super.onDestroy()
@@ -255,4 +629,10 @@ class PlayerActivity : Activity() {
     override fun onBackPressed() = done(null)
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    companion object {
+        private const val PICK_SUB = 41
+        private val LEVELS = arrayOf("Off", "Low", "Medium", "High")
+    }
 }
