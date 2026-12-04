@@ -47,8 +47,13 @@ jobs:
             adb shell monkey -p pk.sktech.downloader -c android.intent.category.LAUNCHER 1 || true
             sleep 25
             adb exec-out screencap -p > screen.png || true
-            adb logcat -d | grep -i -E "pk.sktech|AndroidRuntime|FATAL|Capacitor|ytdl|PackageManager" | tail -150 > log.txt || true
-            tail -60 log.txt
+            echo "=== open Remote screen"; adb root || true; sleep 5
+            adb shell am start -n pk.sktech.downloader/pk.sktech.ytdl.RemoteActivity || true
+            sleep 10
+            adb exec-out screencap -p > remote.png || true
+            adb logcat -d | grep -i -E "pk.sktech|AndroidRuntime|FATAL|Capacitor|ytdl|PackageManager|Exception|Caused by|\\bat " | tail -200 > log.txt || true
+            grep -A40 "FATAL EXCEPTION" log.txt || echo "no crash"
+            tail -40 log.txt
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: install-test, path: "screen.png\nlog.txt", if-no-files-found: warn }
+        with: { name: install-test, path: "screen.png\nremote.png\nlog.txt", if-no-files-found: warn }
