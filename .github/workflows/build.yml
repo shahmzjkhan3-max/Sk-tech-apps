@@ -50,6 +50,8 @@ jobs:
           curl -fsSL -o tmp/deno.zip https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip
           unzip -q tmp/deno.zip -d ffmpeg
           ls -la ffmpeg
+      - name: Phone remote self-test (real Windows)
+        run: python windows/selftest_remote.py
       - name: Build the program folder (PyInstaller)
         run: >
           pyinstaller --noconfirm --windowed --name "SK Downloader"
@@ -62,6 +64,8 @@ jobs:
         shell: bash
         run: |
           test -f "dist/SK Downloader/SK Downloader.exe"
+          ls "dist/SK Downloader/_internal" | grep -i -E "^(cryptography|pyaudiowpatch|PIL)$" | tee found.txt  # packages with binaries
+          test "$(wc -l < found.txt)" -ge 3
           ./ffmpeg/ffmpeg.exe -version | head -1
           ./ffmpeg/deno.exe --version | head -1
       - name: Installer (Inno Setup)
