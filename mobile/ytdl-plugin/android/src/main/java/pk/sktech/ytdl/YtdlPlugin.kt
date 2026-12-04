@@ -45,6 +45,8 @@ class YtdlPlugin : Plugin() {
     // ---------- links shared from YouTube / Facebook / any app ----------
     override fun load() {
         current = this
+        CrashReport.install(context)
+        activity?.let { CrashReport.showIfAny(it) }
         readShare(activity?.intent)
     }
 

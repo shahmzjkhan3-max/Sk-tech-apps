@@ -113,7 +113,7 @@ class RemoteActivity : Activity() {
     private fun addComputer() {
         showBusy("Looking for computers on this Wi-Fi…")
         net.execute {
-            val found = try { client.discover() } catch (e: Exception) { emptyList() }
+            val found = try { client.discover() } catch (e: Throwable) { emptyList() }
             main.post {
                 hideBusy()
                 val known = client.computers().map { it.id }.toSet()
@@ -157,6 +157,8 @@ class RemoteActivity : Activity() {
                         .setNegativeButton("Cancel", null).show()
                     else error(e.message)
                 }
+            } catch (e: Throwable) {
+                main.post { hideBusy(); error("Error: ${e.message ?: e.javaClass.simpleName}") }
             }
         }
     }
@@ -181,6 +183,8 @@ class RemoteActivity : Activity() {
                         main.post { hideBusy(); toast("${c.name} needs pairing again"); askPassword { pw -> pair(h, c.port, pw, c.pub) } }
                         return@execute
                     }
+                } catch (e: Throwable) {
+                    last = RemoteClient.RemoteError("Error: ${e.message ?: e.javaClass.simpleName}")
                 }
             }
             main.post {
