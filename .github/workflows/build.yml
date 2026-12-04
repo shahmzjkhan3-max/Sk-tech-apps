@@ -59,6 +59,7 @@ jobs:
           --add-data "templates;templates" --add-data "static;static"
           --add-data "ffmpeg;ffmpeg" --add-data "windows/icon.ico;."
           --collect-all yt_dlp --collect-all yt_dlp_ejs
+          --collect-all pyaudiowpatch --hidden-import mss --hidden-import remote
           windows/launcher.py
       - name: Quick self-test
         shell: bash
