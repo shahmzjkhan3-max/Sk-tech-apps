@@ -247,7 +247,7 @@ def local_only_guard():
 
 @app.before_request
 def check_csrf():
-    if request.method == "POST":
+    if request.method == "POST" and request.path != "/api/local/download":
         sent = request.form.get("csrf") or request.headers.get("X-CSRF-Token", "")
         if not sent or not secrets.compare_digest(sent, session.get("csrf", "")):
             abort(400, "Invalid security token. Please reload the page.")
@@ -260,7 +260,7 @@ def security_headers(resp):
     resp.headers["Referrer-Policy"] = "no-referrer"
     resp.headers["Content-Security-Policy"] = (
         "default-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; "
+        "script-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'; "
         "form-action 'self' https://accounts.google.com"
     )
     return resp
@@ -836,9 +836,11 @@ def api_jobs():
 def api_files():
     files = []
     for p in sorted(user_dir(g.user["id"]).iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-        if p.is_file() and not p.name.endswith((".part", ".ytdl")):
-            files.append({"name": p.name, "size_mb": round(p.stat().st_size / 1024 ** 2, 1)})
-    return jsonify(files=files)
+        if p.is_file() and not p.name.endswith((".part", ".ytdl")) and not p.name.startswith(".edit-"):
+            kind = MEDIA_TYPES.get(p.suffix.lower(), "").split("/")[0] or ("subs" if p.suffix.lower() in (".srt", ".vtt") else "")
+            files.append({"name": p.name, "size_mb": round(p.stat().st_size / 1024 ** 2, 1), "kind": kind})
+    return jsonify(files=files, local=is_local_request() and os.name == "nt",
+                   browser=bool(app.config.get("OPEN_BROWSER")) and is_local_request(), ffmpeg=bool(tool("ffmpeg")))
 
 
 def safe_file(name: str) -> Path:
@@ -861,6 +863,348 @@ def get_file(name):
 def delete_file():
     safe_file(request.form.get("name", "")).unlink()
     return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------- player + editor (ffmpeg)
+
+MEDIA_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+               ".mkv": "video/x-matroska", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac",
+               ".opus": "audio/ogg", ".ogg": "audio/ogg", ".wav": "audio/wav", ".flac": "audio/flac"}
+_procs = {}  # job_id -> running ffmpeg process (for Cancel)
+
+
+def tool(name: str):
+    """Path of ffmpeg / ffprobe (bundled with the Windows app, or installed)."""
+    if FFMPEG_LOCATION:
+        for cand in (Path(FFMPEG_LOCATION) / (name + ".exe"), Path(FFMPEG_LOCATION) / name):
+            if cand.is_file():
+                return str(cand)
+    return shutil.which(name)
+
+
+def _run_kwargs():
+    import subprocess
+    kw = {"stdin": subprocess.DEVNULL}
+    if os.name == "nt":
+        kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW: no black console window
+    return kw
+
+
+def probe(path: Path) -> dict:
+    import subprocess
+    exe = tool("ffprobe")
+    if not exe:
+        return {}
+    try:
+        out = subprocess.run([exe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+                             capture_output=True, timeout=30, **_run_kwargs()).stdout
+        data = json.loads(out or b"{}")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    v = next((st for st in data.get("streams", []) if st.get("codec_type") == "video"
+              and not st.get("disposition", {}).get("attached_pic")), None)
+    a = next((st for st in data.get("streams", []) if st.get("codec_type") == "audio"), None)
+    try:
+        dur = float(data.get("format", {}).get("duration") or 0)
+    except ValueError:
+        dur = 0
+    return {"duration": round(dur, 2), "width": v and v.get("width"), "height": v and v.get("height"),
+            "vcodec": v and v.get("codec_name"), "acodec": a and a.get("codec_name"),
+            "rotation": v and next((sd.get("rotation") for sd in v.get("side_data_list", []) if "rotation" in sd), None)}
+
+
+def is_local_request() -> bool:
+    return request.remote_addr in ("127.0.0.1", "::1")
+
+
+@app.route("/stream/<path:name>")
+@login_required
+def stream_file(name):
+    path = safe_file(name)
+    from flask import send_file
+    resp = send_file(path, mimetype=MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream"),
+                     conditional=True)  # Range requests: seeking works
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+def _srt_to_vtt(text: str) -> str:
+    text = text.replace("\r\n", "\n").lstrip("\ufeff")
+    text = re.sub(r"(\d\d:\d\d:\d\d),(\d\d\d)", r"\1.\2", text)
+    return "WEBVTT\n\n" + text
+
+
+@app.route("/api/subs/<path:name>")
+@login_required
+def api_subs(name):
+    """Subtitle files next to a video (same name + .srt / .vtt / .en.vtt …)."""
+    path = safe_file(name)
+    stem = path.stem
+    subs = []
+    for p in sorted(path.parent.iterdir()):
+        if p.is_file() and p.suffix.lower() in (".vtt", ".srt") and p.name.startswith(stem + "."):
+            lang = p.name[len(stem) + 1:-len(p.suffix)] or "subtitles"
+            subs.append({"name": p.name, "label": lang})
+    return jsonify(subs=subs)
+
+
+@app.route("/subs/<path:name>")
+@login_required
+def get_subs(name):
+    path = safe_file(name)
+    if path.suffix.lower() not in (".vtt", ".srt"):
+        abort(404)
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if path.suffix.lower() == ".srt":
+        text = _srt_to_vtt(text)
+    return app.response_class(text, mimetype="text/vtt")
+
+
+@app.route("/api/info/<path:name>")
+@login_required
+def api_info(name):
+    path = safe_file(name)
+    info = probe(path)
+    info["size_mb"] = round(path.stat().st_size / 1024 ** 2, 1)
+    info["ffmpeg"] = bool(tool("ffmpeg"))
+    return jsonify(info)
+
+
+def _num(v, lo=0.0, hi=1e7):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        abort(400, "Bad number")
+    if not (lo <= f <= hi) or f != f:
+        abort(400, "Bad number")
+    return f
+
+
+EDIT_LABELS = {"trim": "✂ Cut", "audio": "🎵 Audio", "compress": "🗜 Smaller", "convert": "🔁 Convert",
+               "mute": "🔇 No sound", "rotate": "↻ Rotate", "speed": "⏩ Speed"}
+
+
+def build_edit(src: Path, op: str, f, info: dict):
+    """-> (args before -i, output extension, name label, duration of the result, args after -i)."""
+    dur = info.get("duration") or 0
+    has_v = bool(info.get("vcodec"))
+    x264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
+            "-movflags", "+faststart"]
+    ext = src.suffix.lower()
+    if op == "trim":
+        start = _num(f.get("start", 0)); end = _num(f.get("end", dur or 0))
+        if dur:
+            end = min(end, dur)
+        if end <= start:
+            abort(400, "The end must be after the start.")
+        pre = ["-ss", f"{start:.3f}", "-to", f"{end:.3f}"]
+        if f.get("exact") == "1" and has_v:
+            return pre, ".mp4", "cut", end - start, x264
+        return pre, ext, "cut", end - start, ["-c", "copy", "-avoid_negative_ts", "make_zero"]
+    if op == "audio":
+        fmt = f.get("format", "mp3")
+        codecs = {"mp3": ["-c:a", "libmp3lame"], "m4a": ["-c:a", "aac"], "opus": ["-c:a", "libopus"],
+                  "wav": ["-c:a", "pcm_s16le"], "flac": ["-c:a", "flac"]}
+        if fmt not in codecs:
+            abort(400, "Unknown audio format")
+        br = f.get("bitrate", "192")
+        if br not in AUDIO_BITRATES:
+            abort(400, "Bad bitrate")
+        rate = [] if fmt in ("wav", "flac") else ["-b:a", br + "k"]
+        return [], "." + fmt, "audio", dur, ["-vn"] + codecs[fmt] + rate
+    if op == "compress":
+        if not has_v:
+            abort(400, "This file has no video.")
+        h = f.get("height", "720")
+        crf = {"small": "30", "medium": "26", "good": "23"}.get(f.get("quality", "medium"))
+        if h not in ("1080", "720", "480", "360", "same") or not crf:
+            abort(400, "Bad option")
+        vf = [] if h == "same" else ["-vf", f"scale=-2:'min({h},ih)'"]
+        return [], ".mp4", f"{h}p" if h != "same" else "smaller", dur, \
+            vf + ["-c:v", "libx264", "-preset", "veryfast", "-crf", crf, "-pix_fmt", "yuv420p",
+                  "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]
+    if op == "convert":
+        to = f.get("to", "mp4")
+        if to == "mp4" or to == "mov":
+            if info.get("vcodec") == "h264" and info.get("acodec") in ("aac", "mp3", None):
+                args = ["-c", "copy", "-movflags", "+faststart"]
+            else:
+                args = x264
+            return [], "." + to, to, dur, args
+        if to == "mkv":
+            return [], ".mkv", "mkv", dur, ["-c", "copy"]
+        if to == "webm":
+            return [], ".webm", "webm", dur, ["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "33", "-row-mt", "1",
+                                                "-deadline", "realtime", "-cpu-used", "8", "-c:a", "libopus", "-b:a", "128k"]
+        if to == "gif":
+            return [], ".gif", "gif", dur, ["-vf", "fps=12,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse",
+                                            "-an"]
+        abort(400, "Unknown format")
+    if op == "mute":
+        if not has_v:
+            abort(400, "This file has no video.")
+        return [], ext, "no sound", dur, ["-an", "-c:v", "copy"]
+    if op == "rotate":
+        turn = {"90": "transpose=1", "180": "transpose=1,transpose=1", "270": "transpose=2", "flip": "hflip"}.get(f.get("by", "90"))
+        if not turn or not has_v:
+            abort(400, "Bad option")
+        return [], ".mp4", "rotated", dur, ["-vf", turn] + x264
+    if op == "speed":
+        sp = _num(f.get("by", "2"), 0.25, 4)
+        atempo, rest = [], sp
+        while rest > 2:
+            atempo.append("atempo=2"); rest /= 2
+        while rest < 0.5:
+            atempo.append("atempo=0.5"); rest /= 0.5
+        atempo.append(f"atempo={rest:.4f}")
+        args = (["-vf", f"setpts=PTS/{sp:.4f}"] if has_v else []) + \
+               (["-af", ",".join(atempo)] if info.get("acodec") else []) + (x264 if has_v else ["-c:a", "aac"])
+        return [], ".mp4" if has_v else ".m4a", f"{sp:g}x", dur / sp if dur else 0, args
+    abort(400, "Unknown edit")
+
+
+def run_edit(job_id: str, cmd: list, dest_tmp: Path, dest: Path, duration: float):
+    import subprocess
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                encoding="utf-8", errors="replace", **_run_kwargs())
+        _procs[job_id] = proc
+        err_tail = []
+        threading.Thread(target=lambda: err_tail.extend(proc.stderr.read().splitlines()[-6:]), daemon=True).start()
+        update_job(job_id, status="processing", percent=0)
+        for line in proc.stdout:
+            k, _, v = line.strip().partition("=")
+            if k in ("out_time_us", "out_time_ms") and duration and v.isdigit():
+                update_job(job_id, percent=min(99.0, round(int(v) / 1e6 / duration * 100, 1)))
+        proc.wait()
+        if jobs[job_id].get("cancelled"):
+            raise RuntimeError("Cancelled")
+        if proc.returncode != 0 or not dest_tmp.is_file():
+            time.sleep(0.2)
+            raise RuntimeError(" ".join(err_tail[-2:])[-280:] or "ffmpeg failed")
+        base, n = dest, 1
+        while dest.exists():  # keep older files: "name (cut) (1).mp4"
+            dest = base.with_name(f"{base.stem} ({n}){base.suffix}")
+            n += 1
+        dest_tmp.replace(dest)
+        update_job(job_id, status="done", percent=100, filenames=[dest.name])
+    except Exception as exc:  # noqa: BLE001
+        update_job(job_id, status="error", error=str(exc)[:300])
+        try:
+            dest_tmp.unlink()
+        except OSError:
+            pass
+    finally:
+        _procs.pop(job_id, None)
+
+
+@app.route("/api/edit", methods=["POST"])
+@login_required
+def api_edit():
+    exe = tool("ffmpeg")
+    if not exe:
+        return jsonify(error="ffmpeg is not installed on this computer."), 400
+    src = safe_file(request.form.get("name", ""))
+    op = request.form.get("op", "")
+    if op not in EDIT_LABELS:
+        return jsonify(error="Unknown edit"), 400
+    info = probe(src)
+    pre, ext, label, duration, args = build_edit(src, op, request.form, info)
+    folder = user_dir(g.user["id"])
+    dest = folder / f"{src.stem[:150]} ({label}){ext}"
+    job_id = uuid.uuid4().hex
+    dest_tmp = folder / f".edit-{job_id}{ext}"
+    cmd = [exe, "-hide_banner", "-nostdin", "-y", "-v", "error", "-progress", "pipe:1", "-nostats",
+           *pre, "-i", str(src), "-map_metadata", "0", *args, str(dest_tmp)]
+    with jobs_lock:
+        jobs[job_id] = {"id": job_id, "url": src.name, "title": f"{EDIT_LABELS[op]} · {src.name}",
+                        "status": "queued", "percent": 0, "owner": g.user["id"], "created": time.time(), "edit": True}
+    threading.Thread(target=run_edit, daemon=True, args=(job_id, cmd, dest_tmp, dest, duration)).start()
+    return jsonify(id=job_id)
+
+
+@app.route("/api/jobs/cancel", methods=["POST"])
+@login_required
+def api_cancel():
+    job_id = request.form.get("id", "")
+    with jobs_lock:
+        j = jobs.get(job_id)
+        if not j or j["owner"] != g.user["id"]:
+            abort(404)
+        j["cancelled"] = True
+    p = _procs.get(job_id)
+    if p:
+        p.kill()
+    return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------- Windows app only (this computer)
+
+@app.route("/api/local/open", methods=["POST"])
+@login_required
+def local_open():
+    """Open a file in Windows' own player, or show it in its folder. Only from this computer."""
+    if not is_local_request() or os.name != "nt":
+        abort(403)
+    path = safe_file(request.form.get("name", ""))
+    import subprocess
+    if request.form.get("how") == "folder":
+        subprocess.Popen(["explorer", "/select,", str(path)])
+    else:
+        os.startfile(str(path))  # noqa: S606 - the user's own downloaded file
+    return jsonify(ok=True)
+
+
+@app.route("/api/local/browser", methods=["POST"])
+@login_required
+def local_browser():
+    opener = app.config.get("OPEN_BROWSER")
+    if not is_local_request() or not opener:
+        abort(403)
+    opener(request.form.get("url") or "")
+    return jsonify(ok=True)
+
+
+@app.route("/api/local/download", methods=["POST"])
+def local_download():
+    """Used by SK Browser (same computer): starts a download for the computer's owner account."""
+    token = app.config.get("LOCAL_TOKEN")
+    sent = request.headers.get("X-SK-Local", "")
+    if not token or not is_local_request() or not secrets.compare_digest(sent, token):
+        abort(403)
+    row = db().execute("SELECT * FROM users WHERE is_admin = 1 ORDER BY id LIMIT 1").fetchone() \
+        or db().execute("SELECT * FROM users ORDER BY id LIMIT 1").fetchone()
+    if row is None:
+        return jsonify(error="Open SK Downloader once and create your account first."), 400
+    url = request.form.get("url", "").strip()
+    mode = request.form.get("mode", "video")
+    quality = request.form.get("quality", "best")
+    container = request.form.get("container", "mp4")
+    afmt = request.form.get("afmt", "mp3")
+    abr = request.form.get("abr", "192")
+    if (mode not in MODES or quality not in QUALITY_FORMATS or container not in VIDEO_CONTAINERS
+            or afmt not in AUDIO_FORMATS or abr not in AUDIO_BITRATES):
+        return jsonify(error="Invalid option"), 400
+    if not is_allowed_url(url):
+        return jsonify(error="This page cannot be downloaded."), 400
+    job_id = uuid.uuid4().hex
+    with jobs_lock:
+        jobs[job_id] = {"id": job_id, "url": url, "status": "queued", "percent": 0,
+                        "owner": row["id"], "created": time.time()}
+    threading.Thread(target=run_download, daemon=True,
+                     args=(job_id, url, mode, quality, container, afmt, abr, user_dir(row["id"]))).start()
+    return jsonify(id=job_id)
+
+
+@app.route("/api/local/jobs")
+def local_jobs():
+    token = app.config.get("LOCAL_TOKEN")
+    if not token or not is_local_request() or not secrets.compare_digest(request.headers.get("X-SK-Local", ""), token):
+        abort(403)
+    with jobs_lock:
+        mine = [{k: j.get(k) for k in ("id", "status", "percent", "title", "url", "error", "filenames")}
+                for j in sorted(jobs.values(), key=lambda j: j["created"], reverse=True)[:10]]
+    return jsonify(jobs=mine)
 
 
 init_db()

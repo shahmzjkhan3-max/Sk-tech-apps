@@ -88,7 +88,7 @@ def main():
     root.title(APP_NAME)
     scale = max(1.0, root.winfo_fpixels("1i") / 96)
     root.tk.call("tk", "scaling", scale * 96 / 72)  # points -> pixels on high-DPI screens
-    root.geometry(f"{int(460 * scale)}x{int(660 * scale)}")
+    root.geometry(f"{int(480 * scale)}x{int(740 * scale)}")
     root.resizable(False, False)
     try:
         root.iconbitmap(str(BUNDLE / "icon.ico"))
@@ -192,6 +192,7 @@ class RemoteSection:
         row = tk.Frame(box)
         tk.Button(row, text="Set password…", command=self.set_password).pack(side="left", padx=3)
         tk.Button(row, text="Paired phones…", command=self.phones).pack(side="left", padx=3)
+        tk.Button(row, text="Fix Windows Firewall", command=self.fix_firewall).pack(side="left", padx=3)
         row.pack(pady=4)
         self.boot = tk.BooleanVar(value=self.starts_with_windows())
         tk.Checkbutton(box, text="Start SK Downloader when Windows starts", variable=self.boot,
@@ -250,6 +251,8 @@ class RemoteSection:
         text = (f"On. Computer name: {self.store.name}\n"
                 f"Address: {', '.join(ips) or 'not connected to a network'}\n"
                 "Phone on the same Wi-Fi finds it by itself.")
+        if self.firewall_ok() is False:
+            text += "\n⚠ Windows Firewall may block the phone: press “Fix Windows Firewall”."
         if tail:
             text += f"\nFrom anywhere (Tailscale): {', '.join(tail)}"
         else:
@@ -357,13 +360,51 @@ class RemoteSection:
                 done.set()
         except Exception:  # noqa: BLE001 - queue empty
             pass
+        self.ticks = getattr(self, "ticks", 0) + 1
+        if self.ticks % 10 == 0 and self.server and not self.server.sessions:
+            self.status.config(text=self.contact_text())
         self.root.after(200, self.poll)
+
+    # ---- firewall + "did the phone reach me?" (most "computer did not answer" problems)
+    def firewall_ok(self):
+        import subprocess
+        try:
+            r = subprocess.run(["netsh", "advfirewall", "firewall", "show", "rule", "name=SK Downloader phone remote"],
+                               capture_output=True, timeout=10, creationflags=0x08000000)
+            return r.returncode == 0
+        except Exception:  # noqa: BLE001
+            return None
+
+    def fix_firewall(self):
+        import ctypes
+        exe = sys.executable
+        port, dport = self.remote.PORT, self.remote.DISCOVERY_PORT
+        cmds = [f'netsh advfirewall firewall delete rule name=all program="{exe}"',
+                f'netsh advfirewall firewall add rule name="SK Downloader phone remote" dir=in action=allow '
+                f'program="{exe}" protocol=TCP localport={port} profile=any',
+                f'netsh advfirewall firewall add rule name="SK Downloader phone finder" dir=in action=allow '
+                f'program="{exe}" protocol=UDP localport={dport} profile=any']
+        ok = ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd.exe", "/c " + " & ".join(cmds), None, 0)
+        if ok <= 32:
+            self.mb.showerror(APP_NAME, "Windows did not allow the change (you pressed No?). Try again and press Yes.")
+            return
+        self.root.after(4000, lambda: self.mb.showinfo(
+            APP_NAME, "✅ Windows Firewall now lets your phone reach SK Downloader." if self.firewall_ok()
+            else "The firewall rule could not be confirmed. If the phone still cannot connect, press the button again."))
+
+    def contact_text(self):
+        lc = getattr(self.server, "last_contact", None) if self.server else None
+        if not lc:
+            return ("No phone has reached this computer yet. If the phone says “could not be reached”: "
+                    "same Wi-Fi? Press “Fix Windows Firewall”.")
+        when = time.strftime("%H:%M:%S", time.localtime(lc[0]))
+        return f"Last phone contact: {when} from {lc[1]} ({lc[2]})."
 
     def refresh_bar(self):
         sessions = list(self.server.sessions) if self.server else []
         if not sessions:
             self.hide_bar()
-            self.status.config(text="")
+            self.status.config(text=self.contact_text() if self.server else "")
             return
         names = ", ".join(sorted({s.name for s in sessions}))
         self.status.config(text=f"Connected now: {names}")

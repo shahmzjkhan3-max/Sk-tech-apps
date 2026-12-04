@@ -289,6 +289,7 @@ class RemoteServer:
     def start(self):
         if self.running:
             return
+        self.last_contact = None  # (time, phone address, "searched" / "connected"): shown in the window
         tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         if not WINDOWS:
             tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -329,6 +330,7 @@ class RemoteServer:
             except OSError:
                 return
             if data == MAGIC + b"?" and self.store.enabled:
+                self.last_contact = (time.time(), addr[0], "searched")
                 reply = {"id": self.store.id.hex(), "name": self.store.name, "port": self.port}
                 try:
                     udp.sendto(MAGIC + b"!" + json.dumps(reply).encode("utf-8"), addr)
@@ -342,6 +344,7 @@ class RemoteServer:
                 sock, addr = tcp.accept()
             except OSError:
                 return
+            self.last_contact = (time.time(), addr[0], "connected")
             threading.Thread(target=self._serve, args=(sock, addr), daemon=True).start()
 
     def _serve(self, sock, addr):

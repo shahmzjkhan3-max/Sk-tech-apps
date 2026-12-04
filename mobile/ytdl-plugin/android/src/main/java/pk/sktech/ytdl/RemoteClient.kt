@@ -210,7 +210,11 @@ class RemoteClient(private val ctx: Context) {
     fun connect(host: String, port: Int, password: String?, expectPub: String?, onWaiting: (String) -> Unit): Pair<Connection, Computer> {
         val sock = Socket()
         try {
-            sock.connect(InetSocketAddress(host, port), 4000)
+            try {
+                sock.connect(InetSocketAddress(host, port), 5000)
+            } catch (e: java.net.SocketTimeoutException) {
+                throw RemoteError(unreachable(host), "unreachable")
+            }
             sock.tcpNoDelay = true
             sock.soTimeout = 20000
             val input = DataInputStream(sock.getInputStream())
@@ -258,11 +262,37 @@ class RemoteClient(private val ctx: Context) {
         } catch (e: Exception) {
             try { sock.close() } catch (x: Exception) { }
             throw RemoteError(when (e) {
-                is java.net.SocketTimeoutException -> "The computer did not answer.\n\n• Phone and computer must be on the same Wi-Fi (not mobile data) — or use Tailscale.\n• Windows Firewall may be blocking it: install the latest SK Downloader on the computer again (it allows the remote), or click Allow when Windows asks."
-                is java.net.ConnectException, is java.net.NoRouteToHostException -> "Cannot reach the computer. Is SK Downloader open there with the phone remote on, and on the same Wi-Fi (or Tailscale)?"
+                is java.net.SocketTimeoutException -> "The computer was reached but did not reply. Close SK Downloader on the computer (also from the tray) and open it again."
+                is java.net.NoRouteToHostException -> unreachable(host)
+                is java.net.ConnectException -> if (e.message?.contains("ECONNREFUSED") != true) unreachable(host) else "The computer refused the connection: open SK Downloader there and tick “Let my phone see and control this computer”."
                 else -> "Connection failed: ${e.message ?: e.javaClass.simpleName}"
             })
         }
+    }
+
+    /** This phone's own network addresses (to explain why the computer cannot be reached). */
+    fun myAddresses(): List<Pair<String, String>> = try {
+        NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }.flatMap { ni ->
+            ni.inetAddresses.toList().filterIsInstance<java.net.Inet4Address>().map { ni.name to it.hostAddress!! }
+        }
+    } catch (e: Exception) { emptyList() }
+
+    private fun unreachable(host: String): String {
+        val mine = myAddresses()
+        val wifi = mine.filter { it.first.startsWith("wlan") || it.first.startsWith("eth") }
+        val b = StringBuilder("The computer ($host) could not be reached.\n\n")
+        val tailscale = host.startsWith("100.")
+        if (!tailscale && wifi.isEmpty()) {
+            b.append("❗ This phone is not on Wi-Fi (mobile data only). Turn on Wi-Fi and join the same network as the computer — or use Tailscale.\n\n")
+        } else if (!tailscale) {
+            val same = wifi.any { it.second.substringBeforeLast('.') == host.substringBeforeLast('.') }
+            b.append("This phone: ${wifi.joinToString { it.second }} (Wi-Fi)\n")
+            if (!same) b.append("❗ The phone and the computer are on DIFFERENT networks (addresses do not match). Join the same Wi-Fi as the computer — or use Tailscale.\n")
+            b.append("\n")
+        }
+        b.append("If both are on the same Wi-Fi: on the computer, in the SK Downloader window press “Fix Windows Firewall” and click Yes. ")
+        b.append("Some office / guest Wi-Fi blocks devices from talking to each other — then use Tailscale.")
+        return b.toString()
     }
 
     companion object {

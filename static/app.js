@@ -42,6 +42,7 @@ form.addEventListener("submit", async (ev) => {
   }
 });
 
+window.SKrefresh = () => { refreshJobs(); refreshFiles(); };
 const labels = { queued: "⏳ Waiting", downloading: "⬇ Downloading", processing: "⚙ Processing", done: "✅ Done", error: "❌ Failed" };
 
 async function refreshJobs() {
@@ -65,10 +66,23 @@ async function refreshJobs() {
       bar.append(fill); box.append(bar);
     }
     li.append(box);
+    if (j.edit && (j.status === "queued" || j.status === "processing")) {
+      const c = el("button", { class: "link del" }, "Cancel");
+      c.onclick = async () => {
+        const body = new FormData(); body.append("csrf", csrf); body.append("id", j.id);
+        await fetch("/api/jobs/cancel", { method: "POST", body });
+      };
+      li.append(c);
+    }
     if (j.status === "done" && j.filenames) {
       const links = el("span", { class: "links" });
       for (const name of j.filenames) {
         const ext = name.split(".").pop().toUpperCase();
+        if (/^(MP4|MKV|WEBM|MOV|M4V|MP3|M4A|OPUS|OGG|WAV|FLAC|AAC)$/.test(ext)) {
+          const pl = el("button", { class: "link" }, "▶ " + ext);
+          pl.onclick = () => window.SK.play(name);
+          links.append(pl);
+        }
         links.append(el("a", { href: "/files/" + encodeURIComponent(name) }, "Save " + ext));
       }
       li.append(links);
@@ -81,13 +95,33 @@ async function refreshJobs() {
 async function refreshFiles() {
   const res = await fetch("/api/files");
   if (!res.ok) return;
-  const { files } = await res.json();
+  const { files, local, browser, ffmpeg } = await res.json();
+  window.SKENV = { local, browser, ffmpeg };
+  document.getElementById("open-browser").classList.toggle("hidden", !browser);
   filesEl.replaceChildren();
   if (!files.length) filesEl.append(el("li", { class: "muted" }, "Empty."));
   for (const f of files) {
     const li = el("li");
-    li.append(el("span", { class: "grow" }, `${f.name} (${f.size_mb} MB)`));
+    const media = f.kind === "video" || f.kind === "audio";
+    const label = el("span", { class: "grow" + (media ? " playable" : "") }, `${f.kind === "audio" ? "🎵" : f.kind === "video" ? "🎬" : "📄"} ${f.name} (${f.size_mb} MB)`);
+    if (media) { label.title = "Play"; label.onclick = () => window.SK.play(f.name); }
+    li.append(label);
     const act = el("span", { class: "actions" });
+    if (media) {
+      const play = el("button", { class: "link" }, "▶ Play");
+      play.onclick = () => window.SK.play(f.name);
+      act.append(play);
+      if (ffmpeg) {
+        const edit = el("button", { class: "link" }, "✂ Edit");
+        edit.onclick = () => window.SK.edit(f.name);
+        act.append(edit);
+      }
+    }
+    if (local) {
+      const folder = el("button", { class: "link", title: "Show in folder" }, "📂");
+      folder.onclick = () => window.SK.local(f.name, "folder");
+      act.append(folder);
+    }
     act.append(el("a", { href: "/files/" + encodeURIComponent(f.name) }, "Save"));
     const del = el("button", { class: "link del" }, "Delete");
     del.onclick = async () => {

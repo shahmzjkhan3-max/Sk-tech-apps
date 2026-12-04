@@ -64,8 +64,95 @@
 </div>
 
 <div class="card">
-  <h2>My videos</h2>
+  <div class="head-row"><h2>My videos</h2><button id="open-browser" class="secondary small hidden">🌐 SK Browser</button></div>
   <ul id="files" class="list"><li class="muted">Empty.</li></ul>
 </div>
+<!-- ▶ Player -->
+<div id="player" class="overlay hidden" role="dialog" aria-label="Player">
+  <div class="pl-top">
+    <span id="pl-title" class="grow"></span>
+    <button id="pl-close" class="icon" title="Close (Esc)">✕</button>
+  </div>
+  <div class="pl-stage">
+    <video id="pl-video" controls playsinline preload="metadata"></video>
+    <div id="pl-msg" class="pl-msg hidden"></div>
+    <div id="pl-flash" class="pl-flash"></div>
+  </div>
+  <div class="pl-bar">
+    <button data-skip="-10" title="Back 10 s (←)">⏪ 10</button>
+    <button id="pl-play" title="Play / pause (Space)">⏯</button>
+    <button data-skip="10" title="Forward 10 s (→)">10 ⏩</button>
+    <label class="mini">Speed
+      <select id="pl-speed">
+        <option>0.5</option><option>0.75</option><option selected>1</option><option>1.25</option><option>1.5</option><option>1.75</option><option>2</option><option>2.5</option><option>3</option>
+      </select>
+    </label>
+    <label class="mini">Size
+      <select id="pl-fit"><option value="contain">Fit</option><option value="cover">Fill</option><option value="fill">Stretch</option></select>
+    </label>
+    <label class="mini hidden" id="pl-subs-box">Captions <select id="pl-subs"></select></label>
+    <button id="pl-loop" title="Repeat">🔁</button>
+    <button id="pl-pip" title="Mini window (P)">⧉ Mini</button>
+    <button id="pl-full" title="Full screen (F)">⛶</button>
+    <button id="pl-edit" title="Edit this file">✂ Edit</button>
+    <button id="pl-native" class="hidden" title="Open in the Windows player">🪟 Windows player</button>
+  </div>
+  <p class="muted pl-keys">Keys: Space play/pause · ←/→ 10 s · ↑/↓ volume · F full screen · M mute · P mini window · &lt; &gt; speed · Esc close. It remembers where you stopped.</p>
+</div>
+
+<!-- ✂ Editor -->
+<div id="editor" class="overlay hidden" role="dialog" aria-label="Editor">
+  <div class="pl-top">
+    <span id="ed-title" class="grow"></span>
+    <button id="ed-close" class="icon" title="Close">✕</button>
+  </div>
+  <div class="ed-body">
+    <video id="ed-video" controls playsinline preload="metadata"></video>
+    <p id="ed-info" class="muted"></p>
+    <div class="modes" id="ed-ops">
+      <label class="pill"><input type="radio" name="op" value="trim" checked> ✂ Cut</label>
+      <label class="pill"><input type="radio" name="op" value="audio"> 🎵 To audio (MP3…)</label>
+      <label class="pill"><input type="radio" name="op" value="compress"> 🗜 Make smaller</label>
+      <label class="pill"><input type="radio" name="op" value="convert"> 🔁 Change format</label>
+      <label class="pill"><input type="radio" name="op" value="mute"> 🔇 Remove sound</label>
+      <label class="pill"><input type="radio" name="op" value="rotate"> ↻ Rotate</label>
+      <label class="pill"><input type="radio" name="op" value="speed"> ⏩ Speed</label>
+    </div>
+    <div class="ed-panel" data-op="trim">
+      <div class="grid">
+        <label>Start <span class="row tight"><input id="ed-start" value="0:00"><button type="button" id="ed-set-start" class="secondary">⬅ Now</button></span></label>
+        <label>End <span class="row tight"><input id="ed-end" value=""><button type="button" id="ed-set-end" class="secondary">⬅ Now</button></span></label>
+      </div>
+      <label class="check"><input type="checkbox" id="ed-exact"> Exact to the second (slower — re-encodes; the fast way may start a little early)</label>
+      <button type="button" id="ed-preview" class="secondary">▶ Play the part</button>
+    </div>
+    <div class="ed-panel hidden" data-op="audio">
+      <div class="grid">
+        <label>Format <select id="ed-afmt"><option value="mp3">MP3</option><option value="m4a">M4A</option><option value="opus">OPUS</option><option value="wav">WAV</option><option value="flac">FLAC</option></select></label>
+        <label>Quality <select id="ed-abr"><option>320</option><option>256</option><option selected>192</option><option>128</option><option>96</option></select></label>
+      </div>
+    </div>
+    <div class="ed-panel hidden" data-op="compress">
+      <div class="grid">
+        <label>Picture size <select id="ed-height"><option value="same">Same</option><option value="1080">1080p</option><option value="720" selected>720p</option><option value="480">480p</option><option value="360">360p</option></select></label>
+        <label>Quality <select id="ed-quality"><option value="good">Good (bigger)</option><option value="medium" selected>Medium</option><option value="small">Smallest</option></select></label>
+      </div>
+    </div>
+    <div class="ed-panel hidden" data-op="convert">
+      <label>New format <select id="ed-to"><option value="mp4">MP4 (plays everywhere)</option><option value="mkv">MKV</option><option value="webm">WEBM</option><option value="mov">MOV</option><option value="gif">GIF (short clips)</option></select></label>
+    </div>
+    <div class="ed-panel hidden" data-op="mute"><p class="muted">Makes a copy without sound (fast).</p></div>
+    <div class="ed-panel hidden" data-op="rotate">
+      <label>Turn <select id="ed-by"><option value="90">90° right</option><option value="270">90° left</option><option value="180">Upside down</option><option value="flip">Mirror</option></select></label>
+    </div>
+    <div class="ed-panel hidden" data-op="speed">
+      <label>Speed <select id="ed-speed"><option>0.5</option><option>0.75</option><option>1.25</option><option selected>1.5</option><option>2</option><option>3</option><option>4</option></select></label>
+    </div>
+    <p class="muted">The original stays as it is — a new file is made and shows in “My videos”.</p>
+    <button type="button" id="ed-go" class="wide">✅ Make the new file</button>
+    <div id="ed-err" class="flash error hidden"></div>
+  </div>
+</div>
 <script src="{{ url_for('static', filename='app.js') }}"></script>
+<script src="{{ url_for('static', filename='media.js') }}"></script>
 {% endblock %}

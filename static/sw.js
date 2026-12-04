@@ -1,7 +1,7 @@
 // Minimal service worker so the site can be installed as an app on
 // Android, iPhone/iPad, Windows and Mac. Pages always come from the server
 // (so login and downloads stay live); only the look (CSS/JS/icons) is cached.
-const CACHE = "skvd-v1";
+const CACHE = "skvd-v2";
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["/static/style.css", "/static/icon-192.png"])));
   self.skipWaiting();
