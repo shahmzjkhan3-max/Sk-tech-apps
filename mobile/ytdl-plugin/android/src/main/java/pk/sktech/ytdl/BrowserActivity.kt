@@ -53,6 +53,7 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.ScriptHandler
+import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -477,12 +478,13 @@ class BrowserActivity : Activity() {
             loadWithOverviewMode = true; useWideViewPort = true
             if (Build.VERSION.SDK_INT >= 26) safeBrowsingEnabled = true // Google's phishing / malware check
             userAgentString = if (t.desktop) DESKTOP_UA else null // null = phone default
-            if (!t.desktop) userAgentString = userAgentString.replace("; wv", "") // look like normal Chrome
+            if (!t.desktop) userAgentString = userAgentString.replace("; wv", "").replace("Version/4.0 ", "") // look like normal Chrome
             cacheMode = if (setting("private") || (t.incognito && !multiProfile())) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(w.settings, setting("darkweb"))
         }
+        lookLikeChrome(w.settings)
         try {
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(w, false) // stops most cross-site tracking
@@ -492,6 +494,25 @@ class BrowserActivity : Activity() {
         if (setting("webrtc") && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             Tabs.rtc[w] = WebViewCompat.addDocumentStartJavaScript(w, NO_WEBRTC, setOf("*"))
         }
+    }
+
+    /** Google refuses sign-in from in-app browsers ("This browser or app may not be secure"). It spots
+     *  them by the app-name header and the "Android WebView" brand, so both are hidden here. */
+    private fun lookLikeChrome(s: WebSettings) {
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST))
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(s, emptySet())
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+                val m = WebSettingsCompat.getUserAgentMetadata(s)
+                val brands = m.brandVersionList.map { b ->
+                    if (b.brand.contains("WebView", ignoreCase = true))
+                        UserAgentMetadata.BrandVersion.Builder().setBrand("Google Chrome")
+                            .setMajorVersion(b.majorVersion).setFullVersion(b.fullVersion).build()
+                    else b
+                }
+                WebSettingsCompat.setUserAgentMetadata(s, UserAgentMetadata.Builder(m).setBrandVersionList(brands).build())
+            }
+        } catch (e: Throwable) { }
     }
 
     private fun tabOf(view: WebView) = Tabs.list.firstOrNull { it.web == view }
