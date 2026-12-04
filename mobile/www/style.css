@@ -67,3 +67,10 @@ html[data-theme=light] .err { color: #dc2626; }
 html[data-theme=light] .sheet { background: rgba(15,23,42,.45); }
 html[data-theme=light] #lock { background: #f1f5f9; }
 html[data-theme=light] #toast { background: #0f172a; color: #f8fafc; }
+
+/* help guide */
+.help details { border-top: 1px solid #334155; padding: 10px 0; }
+.help summary { font-weight: 600; font-size: 16px; cursor: pointer; }
+.help ol, .help ul { padding-left: 20px; margin: 8px 0; } .help li { margin: 6px 0; line-height: 1.45; }
+.help p { line-height: 1.45; }
+html[data-theme=light] .help details { border-top-color: #e2e8f0; }

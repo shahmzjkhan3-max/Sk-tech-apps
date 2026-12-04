@@ -32,7 +32,10 @@ import java.util.concurrent.Executors
  */
 @CapacitorPlugin(name = "Ytdl")
 class YtdlPlugin : Plugin() {
-    private val worker = Executors.newSingleThreadExecutor() // one download at a time
+    private val worker get() = downloads // one download at a time (shared, so it survives the screen)
+    private val io = Executors.newSingleThreadExecutor() // saving files, never stuck behind a download
+    @Volatile private var alive = true // false once this screen (and its JavaScript) is gone
+    @Volatile private var onScreen = true
     private val editor = Executors.newSingleThreadExecutor() // one edit at a time, alongside downloads
     private val cancelledEdits = java.util.Collections.synchronizedSet(HashSet<String>())
     @Volatile private var ready = false
@@ -41,7 +44,16 @@ class YtdlPlugin : Plugin() {
 
     // ---------- links shared from YouTube / Facebook / any app ----------
     override fun load() {
+        current = this
         readShare(activity?.intent)
+    }
+
+    override fun handleOnResume() { super.handleOnResume(); onScreen = true }
+    override fun handleOnPause() { super.handleOnPause(); onScreen = false }
+    override fun handleOnDestroy() {
+        alive = false; onScreen = false
+        if (current == this) current = null
+        super.handleOnDestroy()
     }
 
     override fun handleOnNewIntent(intent: Intent) {
@@ -236,7 +248,7 @@ class YtdlPlugin : Plugin() {
 
     @PluginMethod
     fun init(call: PluginCall) {
-        worker.execute {
+        io.execute {
             try {
                 ensureReady()
                 call.resolve(JSObject().put("version", YoutubeDL.versionName(context) ?: YoutubeDL.version(context)))
@@ -261,17 +273,30 @@ class YtdlPlugin : Plugin() {
         }
     }
 
-    /** url, id, args (yt-dlp options from the UI). Downloads into the app's cache first. */
+    /**
+     * url, id, kind, args (yt-dlp options from the UI). Downloads into the app's cache first.
+     * Jobs queue up here and keep going in the background (DownloadService). If the app is closed
+     * before a job ends, the file is saved to Download/SK Downloader and shown on the next start.
+     */
     @PluginMethod
     fun download(call: PluginCall) {
         val url = call.getString("url")
         val id = call.getString("id") ?: System.currentTimeMillis().toString()
+        val kind = call.getString("kind") ?: "video"
         val args = call.getArray("args", JSArray())!!.toList<String>()
         if (url.isNullOrBlank()) { call.reject("No link"); return }
-        call.setKeepAlive(false)
+        askNotificationPermission()
+        val ctx = context.applicationContext
+        val owner = this
+        active[id] = Active(id, url, kind)
+        DownloadService.start(ctx)
         worker.execute {
-            val work = File(context.cacheDir, "dl/$id")
+            val work = File(ctx.cacheDir, "dl/$id")
             try {
+                if (cancelled.remove(id)) throw YoutubeDL.CanceledException()
+                active[id]?.started = true
+                emit("progress", JSObject().put("id", id).put("percent", 0.0).put("eta", -1).put("line", ""))
+                DownloadService.refresh(ctx, true)
                 ensureReady()
                 work.deleteRecursively(); work.mkdirs()
                 val req = YoutubeDLRequest(url)
@@ -280,21 +305,45 @@ class YtdlPlugin : Plugin() {
                 req.addOption("--no-mtime")
                 req.addOption("-o", work.absolutePath + "/%(title).80B [%(id)s].%(ext)s")
                 YoutubeDL.execute(req, id, false) { progress, eta, line ->
-                    notifyListeners("progress", JSObject().put("id", id).put("percent", progress.toDouble())
-                        .put("eta", eta).put("line", line))
+                    active[id]?.percent = progress.toDouble()
+                    DownloadService.refresh(ctx)
+                    emit("progress", JSObject().put("id", id).put("percent", progress.toDouble()).put("eta", eta).put("line", line))
                 }
                 val files = work.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") } ?: emptyList()
                 if (files.isEmpty()) throw Exception("The download finished but no file was made.")
-                val out = JSArray()
-                for (f in files) out.put(JSObject().put("path", f.absolutePath).put("name", f.name)
-                    .put("size", f.length()).put("mime", mimeOf(f.name)))
-                call.resolve(JSObject().put("files", out))
+                if (owner.alive) {
+                    val out = JSArray()
+                    for (f in files) out.put(JSObject().put("path", f.absolutePath).put("name", f.name)
+                        .put("size", f.length()).put("mime", mimeOf(f.name)))
+                    call.resolve(JSObject().put("files", out))
+                    if (!owner.onScreen) DownloadService.finished(ctx, "✅ Download finished", files.joinToString("\n") { it.name } +
+                        "\nOpen SK Downloader to see it.", true)
+                } else {
+                    // the app was closed: save it ourselves and tell the next screen
+                    for (f in files) {
+                        val size = f.length()
+                        val saved = writeToDownloads(ctx, f)
+                        recordAway(ctx, saved.put("mime", mimeOf(f.name)).put("size", size))
+                        DownloadService.finished(ctx, "✅ Downloaded", "${f.name}\nSaved in Download/SK Downloader", true,
+                            Uri.parse(saved.getString("uri")), mimeOf(f.name))
+                    }
+                    work.deleteRecursively()
+                    emit("away", JSObject().put("id", id).put("ok", true))
+                }
             } catch (e: YoutubeDL.CanceledException) {
                 work.deleteRecursively()
                 call.reject("Cancelled")
+                emit("away", JSObject().put("id", id).put("ok", false).put("error", "Cancelled"))
             } catch (e: Exception) {
                 work.deleteRecursively()
-                call.reject(cleanError(e.message))
+                val msg = cleanError(e.message)
+                call.reject(msg)
+                if (!owner.alive || !owner.onScreen) DownloadService.finished(ctx, "❌ Download failed", "${Uri.parse(url).host ?: url}\n$msg", false)
+                emit("away", JSObject().put("id", id).put("ok", false).put("error", msg))
+            } finally {
+                active.remove(id)
+                cancelled.remove(id)
+                DownloadService.refresh(ctx, true)
             }
         }
     }
@@ -302,7 +351,41 @@ class YtdlPlugin : Plugin() {
     @PluginMethod
     fun cancel(call: PluginCall) {
         val id = call.getString("id") ?: return call.reject("No id")
-        call.resolve(JSObject().put("cancelled", YoutubeDL.destroyProcessById(id)))
+        call.resolve(JSObject().put("cancelled", cancelOne(id)))
+    }
+
+    /** Downloads still running or waiting (e.g. started before the app was reopened). */
+    @PluginMethod
+    fun activeJobs(call: PluginCall) {
+        val list = JSArray()
+        active.values.toList().forEach {
+            list.put(JSObject().put("id", it.id).put("url", it.url).put("kind", it.kind).put("percent", it.percent).put("started", it.started))
+        }
+        call.resolve(JSObject().put("jobs", list))
+    }
+
+    /** Files that were saved while the app was closed (handed over once). */
+    @PluginMethod
+    fun takeFinished(call: PluginCall) {
+        val p = context.getSharedPreferences("sk_dl", android.content.Context.MODE_PRIVATE)
+        synchronized(Companion) {
+            val list = org.json.JSONArray(p.getString("away", "[]"))
+            p.edit().remove("away").apply()
+            val out = JSArray()
+            for (i in 0 until list.length()) out.put(JSObject.fromJSONObject(list.getJSONObject(i)))
+            call.resolve(JSObject().put("files", out))
+        }
+    }
+
+    private fun askNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val a = activity ?: return
+        if (androidx.core.content.ContextCompat.checkSelfPermission(a, android.Manifest.permission.POST_NOTIFICATIONS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val p = context.getSharedPreferences("sk_dl", android.content.Context.MODE_PRIVATE)
+        if (p.getBoolean("askedNotif", false)) return
+        p.edit().putBoolean("askedNotif", true).apply()
+        androidx.core.app.ActivityCompat.requestPermissions(a, arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7301)
     }
 
     // ---------- where the file goes ----------
@@ -310,34 +393,9 @@ class YtdlPlugin : Plugin() {
     @PluginMethod
     fun saveToDownloads(call: PluginCall) {
         val path = call.getString("path") ?: return call.reject("No file")
-        worker.execute {
+        io.execute {
             try {
-                val f = File(path)
-                val mime = mimeOf(f.name)
-                val uri: Uri
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, f.name)
-                        put(MediaStore.Downloads.MIME_TYPE, mime)
-                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/SK Downloader")
-                        put(MediaStore.Downloads.IS_PENDING, 1)
-                    }
-                    val resolver = context.contentResolver
-                    uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                        ?: throw Exception("Android refused to create the file")
-                    resolver.openOutputStream(uri)!!.use { out -> f.inputStream().use { it.copyTo(out) } }
-                    values.clear(); values.put(MediaStore.Downloads.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
-                } else {
-                    // Android 9 and older: the app's own Download folder (no permission needed)
-                    val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "SK Downloader").apply { mkdirs() }
-                    val dest = File(dir, f.name)
-                    f.copyTo(dest, overwrite = true)
-                    uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", dest)
-                }
-                f.delete()
-                call.resolve(JSObject().put("uri", uri.toString()).put("name", f.name)
-                    .put("where", "Download/SK Downloader"))
+                call.resolve(writeToDownloads(context, File(path)))
             } catch (e: Exception) {
                 call.reject("Could not save: ${e.message}")
             }
@@ -365,7 +423,7 @@ class YtdlPlugin : Plugin() {
             call.resolve(JSObject().put("saved", false)); return
         }
         val f = File(call.getString("path")!!)
-        worker.execute {
+        io.execute {
             try {
                 context.contentResolver.openOutputStream(dest, "w")!!.use { out -> f.inputStream().use { it.copyTo(out) } }
                 f.delete()
@@ -422,5 +480,73 @@ class YtdlPlugin : Plugin() {
         val m = (msg ?: "Download failed").replace(Regex("\u001B\\[[0-9;]*m"), "")
         val line = m.lines().lastOrNull { it.contains("ERROR") } ?: m.lines().firstOrNull { it.isNotBlank() } ?: m
         return line.take(300)
+    }
+
+    class Active(val id: String, val url: String, val kind: String) {
+        @Volatile var percent = 0.0
+        @Volatile var started = false
+    }
+
+    companion object {
+        /** One download at a time, shared by every screen of the app. */
+        val downloads = Executors.newSingleThreadExecutor()
+        val active: MutableMap<String, Active> = java.util.Collections.synchronizedMap(LinkedHashMap())
+        private val cancelled = java.util.Collections.synchronizedSet(HashSet<String>())
+        @Volatile private var current: YtdlPlugin? = null
+
+        /** Sends an event to the screen that is open now (if any). */
+        private fun emit(event: String, data: JSObject) {
+            val p = current ?: return
+            if (p.alive) try { p.notifyListeners(event, data) } catch (e: Exception) { }
+        }
+
+        private fun cancelOne(id: String): Boolean {
+            val job = active[id] ?: return false
+            if (job.started) return YoutubeDL.destroyProcessById(id)
+            cancelled.add(id)
+            return true
+        }
+
+        fun cancelAll() { active.keys.toList().forEach { cancelOne(it) } }
+
+        private fun recordAway(ctx: android.content.Context, file: JSObject) {
+            val p = ctx.getSharedPreferences("sk_dl", android.content.Context.MODE_PRIVATE)
+            synchronized(Companion) {
+                val list = org.json.JSONArray(p.getString("away", "[]"))
+                list.put(file)
+                p.edit().putString("away", list.toString()).apply()
+            }
+        }
+
+        private fun mimeType(name: String): String =
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
+
+        /** Puts the file in Download/SK Downloader (shows in Files and Gallery) and removes the cache copy. */
+        fun writeToDownloads(context: android.content.Context, f: File): JSObject {
+            val mime = mimeType(f.name)
+            val uri: Uri
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, f.name)
+                    put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/SK Downloader")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw Exception("Android refused to create the file")
+                resolver.openOutputStream(uri)!!.use { out -> f.inputStream().use { it.copyTo(out) } }
+                values.clear(); values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            } else {
+                // Android 9 and older: the app's own Download folder (no permission needed)
+                val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "SK Downloader").apply { mkdirs() }
+                val dest = File(dir, f.name)
+                f.copyTo(dest, overwrite = true)
+                uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", dest)
+            }
+            f.delete()
+            return JSObject().put("uri", uri.toString()).put("name", f.name).put("where", "Download/SK Downloader")
+        }
     }
 }

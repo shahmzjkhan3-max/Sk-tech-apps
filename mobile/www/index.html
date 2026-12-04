@@ -21,7 +21,8 @@
 
 <header>
   <div class="brand"><img src="icon.png" alt="" width="30" height="30"> SK <b>Downloader</b></div>
-  <button class="link" id="open-settings" aria-label="Settings">⚙️</button>
+  <div><button class="link" id="open-help" aria-label="Help">❓</button>
+  <button class="link" id="open-settings" aria-label="Settings">⚙️</button></div>
 </header>
 
 <main>
@@ -81,6 +82,96 @@
     <ul class="list" id="files"><li class="muted">Nothing yet. Paste a link, or tap <b>Share</b> on a video in YouTube / Facebook / Instagram / TikTok and choose <b>SK Downloader</b>.</li></ul>
   </section>
 </main>
+
+<!-- help guide -->
+<div id="help" class="sheet" hidden>
+  <div class="card help">
+    <h3>❓ Madad — har cheez kaise chalti hai</h3>
+    <p class="small muted">Kisi bhi hisse par tap karein, uski poori tafseel khul jaye gi.</p>
+
+    <details open><summary>⬇ Video / audio download</summary>
+      <ol>
+        <li>YouTube, Facebook, Instagram, TikTok waghera mein video ka <b>Share</b> dabayen aur <b>SK Downloader</b> chunein — link khud aa jaye ga. Ya link copy karke yahan <b>📋 Paste</b> dabayen.</li>
+        <li><b>🎬 Video</b>, <b>🎵 Audio</b> ya <b>🎬+🎵 Dono</b> chunein.</li>
+        <li><b>Quality</b> (jaise 720p) aur <b>format</b> (MP4 sab jagah chalta hai) chunein. Audio ke liye MP3 / M4A aur bitrate.</li>
+        <li><b>Audio language</b>: agar video mein kai zubanein hain to apni zuban chunein, ya <b>“All languages”</b> se saari ek file mein.</li>
+        <li><b>Captions</b>: English, Urdu ya dono subtitles video ke andar daal deta hai (jo website de rahi ho).</li>
+        <li><b>⬇ Download</b> dabayen. Kai links ek ke baad ek line mein lag jate hain.</li>
+      </ol>
+      <p><b>Background mein:</b> download shuru hone ke baad app band ya peeche kar dein — download chalta rahega aur upar notification mein % dikhega (wahan <b>Cancel</b> bhi hai). App poori band ho to file khud <b>Download/SK Downloader</b> mein save ho jati hai aur agli baar app kholne par “My downloads” mein nazar aati hai.</p>
+      <p class="small muted">Private videos jin ke liye login chahiye download nahi hoti. Sirf woh video download karein jis ka aap ko haq hai.</p>
+    </details>
+
+    <details><summary>📁 My downloads</summary>
+      <ul>
+        <li><b>▶ Play</b> — app ke apne player mein chalayen.</li>
+        <li><b>✂ Edit</b> — editor mein kholein.</li>
+        <li><b>Open with…</b> — kisi aur app mein kholein. <b>Share</b> — WhatsApp waghera par bhejein.</li>
+        <li>Agar “Save” baqi ho to <b>Save as</b> (folder aur naam khud chunein) ya <b>Save to Downloads</b>.</li>
+        <li><b>✕</b> — sirf list se hatata hai, file phone mein rehti hai.</li>
+      </ul>
+    </details>
+
+    <details><summary>🌐 Browser (secure)</summary>
+      <ul>
+        <li>Upar wale khane mein website ya jo dhoondna ho likhein. Video khol kar neeche <b>⬇ Download</b> dabayen — link seedha downloader mein aa jaye ga.</li>
+        <li><b>🎤 Voice:</b> bolein “YouTube kholo”, “YouTube pe naat”, “cricket score search karo”, “peeche jao”, “refresh”, “naya tab”, “download karo”. Zuban: ⋮ → Privacy &amp; security → More… → Voice language. (Awaaz pehchanne ke liye phone ki Google service istemal hoti hai.)</li>
+        <li><b>Tabs:</b> upar number wala button. Tabs app band karne ke baad bhi wapas aate hain. <b>🕶 Incognito</b> tab ki history, cookies aur login save nahi hote.</li>
+        <li><b>Link daba kar rakhein:</b> naye tab / incognito tab mein kholein, copy karein, ya download.</li>
+        <li><b>Naya window wala link:</b> browser poochta hai — naya tab ya isi tab mein. (⋮ → settings → More… mein hamesha ke liye chun sakte hain.)</li>
+        <li><b>🔑 Passwords:</b> login karne par “Save password?” aata hai. Wapas usi site par upar <b>🔑</b> dabayen, login khud bhar jaye ga. Password sirf isi phone par, encrypted rehta hai — kisi se share nahi hota. List dekhne ke liye ⋮ → 🔑 Saved passwords (phone ka lock maanga jata hai).</li>
+        <li><b>⋮ Menu:</b> bookmarks ☆, 🕘 history (search aur clear), 🖥 desktop site (har tab ka alag), 🎨 theme, 🌙 websites ke liye dark mode.</li>
+        <li><b>Hifazat:</b> ads/trackers block, khatarnak sites band, GPS location kabhi nahi jati, WebRTC IP leak band, kharab certificate wali site nahi khulti.</li>
+        <li><b>🧅 Tor:</b> ⋮ → Privacy &amp; security → “Hide my IP with Tor”. Iske liye muft <b>Orbot</b> app chahiye. Jab tak Tor connect na ho, page nahi khulte taake asli IP na dikhe.</li>
+      </ul>
+    </details>
+
+    <details><summary>▶ Player</summary>
+      <ul>
+        <li><b>Play</b> dabayen aur phone se koi bhi video/audio chunein. Ya phone ke File manager mein file par “Open with → SK Downloader”.</li>
+        <li><b>Do baar tap</b> — daayen 10 sec aage, baayen 10 sec peeche (jitni baar tap utna zyada).</li>
+        <li><b>Ungli daayen/baayen khenchein</b> — video aage/peeche.</li>
+        <li><b>Baayen taraf upar/neeche</b> — roshni. <b>Daayen taraf upar/neeche</b> — awaaz.</li>
+        <li><b>Screen daba kar rakhein</b> — 2x tez; chhorne par normal.</li>
+        <li>Upar ke buttons: <b>⛶ Size</b> (fit, zoom, stretch), <b>🗣 Language</b> (audio zuban), <b>CC Captions</b> (on/off, zuban, size, ya apni .srt file), <b>🎚 Sound</b> (equalizer, bass, surround, awaaz boost), <b>⏩</b> speed.</li>
+        <li><b>⧉ Mini / chhoti window:</b> video chalte hue phone ka <b>Home</b> dabayen — video kone mein chhoti window mein chalti rahegi. Usay khench kar kahin bhi rakhein; tap karein to play/pause aur ✕ se band. Daba kar rakhein ⧉ Mini — yeh khud-ba-khud hona on/off.</li>
+        <li>Wahi video dobara kholne par poochta hai: <b>jahan chhora tha wahan se</b> ya <b>shuru se</b>.</li>
+        <li>Agar koi file phone par na chale to app usay chalne wale format mein badalne ki offer karta hai.</li>
+      </ul>
+    </details>
+
+    <details><summary>✂ Editor</summary>
+      <ul>
+        <li><b>✂ Editor</b> dabayen aur file chunein (ya My downloads mein ✂ Edit).</li>
+        <li><b>Trim</b> — start aur end time (jaise 0:30 se 1:45). “Fast” bina dobara banaye foran kaatta hai.</li>
+        <li><b>Convert</b> — MP4, MKV, MOV, AVI, WEBM, GIF, MP3, M4A, WAV, FLAC, OPUS, OGG.</li>
+        <li><b>Audio nikalein</b>, <b>Compress</b> (chhota size: 1080p/720p/480p/360p), <b>Mute</b>, <b>Rotate/flip</b>, <b>Speed</b>, <b>Volume</b>.</li>
+        <li><b>▶</b> se nateeja dekhein, phir save karein. Edit ke dauran <b>Cancel</b> bhi kar sakte hain.</li>
+      </ul>
+    </details>
+
+    <details><summary>⚙️ Settings</summary>
+      <ul>
+        <li><b>When a download is ready</b> — har dafa poochein kahan save karna hai, ya khud Download/SK Downloader mein.</li>
+        <li><b>🧅 Download through Tor</b> — download bhi Tor se (Orbot chahiye; dheema, kuch sites mana karti hain).</li>
+        <li><b>🎨 App theme</b> — phone jaisa / dark / light, aur rang (blue, green, purple, orange, pink).</li>
+        <li><b>App lock PIN</b> — app kholne par PIN maange ga. Khali chhorne par lock nahi.</li>
+        <li><b>🔄 Update engine</b> — agar koi site download na ho rahi ho to yeh dabayen (har 3 din mein khud bhi hota hai).</li>
+      </ul>
+    </details>
+
+    <details><summary>🛠 Masle aur hal</summary>
+      <ul>
+        <li><b>“App not installed”</b> — phone se purani SK-Downloader .apk files delete karein, naya file dobara download karke install karein.</li>
+        <li><b>Download fail</b> — internet check karein, ⚙️ → Update engine, ya quality “Best available” rakhein.</li>
+        <li><b>Notification nazar nahi aati</b> — phone Settings → Apps → SK Downloader → Notifications on karein.</li>
+        <li><b>Chhoti window nahi khulti</b> — Settings → Apps → SK Downloader → Picture-in-picture “Allow”.</li>
+        <li><b>Tor se page nahi khulte</b> — Orbot kholein aur START dabayen, ya Tor off karein.</li>
+      </ul>
+    </details>
+    <div class="actions"><button class="btn" id="close-help">Theek hai</button></div>
+  </div>
+</div>
 
 <!-- settings -->
 <div id="settings" class="sheet" hidden>

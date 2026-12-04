@@ -1,6 +1,16 @@
 package pk.sktech.ytdl
 
 import android.app.Activity
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.drawable.Icon
+import android.util.Rational
+import androidx.core.content.ContextCompat
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
@@ -75,6 +85,10 @@ class PlayerActivity : Activity() {
     private var askedResume = false
     private var speed = 1f
     private var holdFast = false
+    private lateinit var topBar: View
+    private var inPip = false
+    private var pipExitAt = 0L
+    private var pipReceiver: BroadcastReceiver? = null
 
     // sound effects (kept so they can be changed and released)
     private var eq: Equalizer? = null
@@ -126,6 +140,7 @@ class PlayerActivity : Activity() {
             addView(chip("CC Captions") { captionDialog() })
             addView(chip("🎚 Sound") { soundDialog() })
             addView(speedButton)
+            addView(chip("⧉ Mini") { enterPip(manual = true) }.apply { setOnLongClickListener { pipSettingDialog(); true } })
         }
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -134,7 +149,8 @@ class PlayerActivity : Activity() {
             addView(label)
             addView(HorizontalScrollView(this@PlayerActivity).apply { isHorizontalScrollBarEnabled = false; addView(buttons) })
         }
-        view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> top.visibility = v })
+        topBar = top
+        view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> top.visibility = if (inPip) View.GONE else v })
         hint = TextView(this).apply {
             setTextColor(Color.WHITE); textSize = 20f; visibility = View.GONE; gravity = Gravity.CENTER
             setPadding(dp(18), dp(10), dp(18), dp(10))
@@ -180,6 +196,9 @@ class PlayerActivity : Activity() {
             }
 
             override fun onAudioSessionIdChanged(audioSessionId: Int) { applySound() }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) { updatePip() }
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) { updatePip() }
         })
         load(if (startAt >= 0) startAt else 0)
         p.playWhenReady = true
@@ -613,12 +632,101 @@ class PlayerActivity : Activity() {
         savePosition()
     }
 
+    override fun onResume() {
+        super.onResume()
+        pipExitAt = 0
+    }
+
     override fun onStop() {
         super.onStop()
+        // the small window was closed with its ✕: stop and close the player
+        if (inPip || System.currentTimeMillis() - pipExitAt < 1500) { done(null); return }
         player?.pause()
     }
 
+    // ---------- small floating window (picture-in-picture) ----------
+    private fun pipSupported() = Build.VERSION.SDK_INT >= 26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    private fun autoPip() = prefs.getBoolean("pip", true)
+    private fun hasVideo() = (player?.videoSize?.width ?: 0) > 0
+
+    private fun pipParams(): PictureInPictureParams? {
+        if (Build.VERSION.SDK_INT < 26) return null
+        val p = player ?: return null
+        val playing = p.isPlaying
+        fun act(icon: Int, title: String, code: Int) = RemoteAction(
+            Icon.createWithResource(this, icon), title, title,
+            PendingIntent.getBroadcast(this, code, Intent(PIP_ACTION).setPackage(packageName).putExtra("a", code),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        )
+        val b = PictureInPictureParams.Builder().setActions(listOf(
+            act(android.R.drawable.ic_media_rew, "Back 10 s", 1),
+            if (playing) act(android.R.drawable.ic_media_pause, "Pause", 2) else act(android.R.drawable.ic_media_play, "Play", 2),
+            act(android.R.drawable.ic_media_ff, "Forward 10 s", 3),
+        ))
+        val v = p.videoSize
+        if (v.width > 0 && v.height > 0) {
+            val r = (v.width * v.pixelWidthHeightRatio / v.height).coerceIn(0.42f, 2.38f)
+            b.setAspectRatio(Rational((r * 1000).toInt(), 1000))
+        }
+        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(playing && autoPip() && hasVideo()).setSeamlessResizeEnabled(true)
+        return b.build()
+    }
+
+    private fun updatePip() {
+        if (!pipSupported()) return
+        try { pipParams()?.let { setPictureInPictureParams(it) } } catch (e: Exception) { }
+    }
+
+    private fun enterPip(manual: Boolean = false) {
+        if (!pipSupported()) { if (manual) toast("This phone does not support the small video window"); return }
+        if (!hasVideo()) { if (manual) toast("The small window is for videos"); return }
+        try { pipParams()?.let { enterPictureInPictureMode(it) } } catch (e: Exception) {
+            if (manual) toast("Allow “Picture-in-picture” for SK Downloader in phone Settings → Apps")
+        }
+    }
+
+    private fun pipSettingDialog() {
+        AlertDialog.Builder(this).setTitle("⧉ Small window")
+            .setSingleChoiceItems(arrayOf("Open the small window when I press Home", "Only when I tap ⧉ Mini"), if (autoPip()) 0 else 1) { d, i ->
+                prefs.edit().putBoolean("pip", i == 0).apply(); updatePip(); d.dismiss()
+            }.show()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Android 8-11 (12+ does this by itself through setAutoEnterEnabled)
+        if (Build.VERSION.SDK_INT in 26..30 && autoPip() && player?.isPlaying == true) enterPip()
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPip = isInPictureInPictureMode
+        view.useController = !inPip
+        if (inPip) {
+            topBar.visibility = View.GONE; hint.visibility = View.GONE
+            val r = object : BroadcastReceiver() {
+                override fun onReceive(c: Context, i: Intent) {
+                    val p = player ?: return
+                    when (i.getIntExtra("a", 0)) {
+                        1 -> p.seekTo(maxOf(0L, p.currentPosition - 10_000))
+                        2 -> if (p.isPlaying) p.pause() else p.play()
+                        3 -> p.seekTo(minOf(duration(p), p.currentPosition + 10_000))
+                    }
+                    updatePip()
+                }
+            }
+            ContextCompat.registerReceiver(this, r, IntentFilter(PIP_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
+            pipReceiver = r
+        } else {
+            pipExitAt = System.currentTimeMillis()
+            pipReceiver?.let { try { unregisterReceiver(it) } catch (e: Exception) { } }
+            pipReceiver = null
+            hideSystemBars()
+        }
+    }
+
     override fun onDestroy() {
+        pipReceiver?.let { try { unregisterReceiver(it) } catch (e: Exception) { } }
         releaseSound()
         player?.release()
         player = null
@@ -633,6 +741,7 @@ class PlayerActivity : Activity() {
 
     companion object {
         private const val PICK_SUB = 41
+        private const val PIP_ACTION = "pk.sktech.ytdl.PIP"
         private val LEVELS = arrayOf("Off", "Low", "Medium", "High")
     }
 }

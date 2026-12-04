@@ -86,58 +86,74 @@ function allowed(url) {
 }
 
 // ---------- jobs ----------
-const queue = [];
+// Every job goes straight to the phone's download queue, which keeps running in the background
+// (even if the app is closed — then the file is saved to Download/SK Downloader by itself).
 const rowOf = new Map(); // job id -> its row, for progress events
-let running = false;
 const jobsEl = $("#jobs");
 
-function addJob(url, kind, args) {
-  const id = "j" + Date.now() + Math.random().toString(36).slice(2, 6);
+function jobRow(id, url, kind) {
   const li = document.createElement("li");
   li.innerHTML = `<div><b>${kind === "audio" ? "🎵 Audio" : "🎬 Video"}</b> <span class="muted small"></span></div>
-    <div class="small state">Waiting…</div><div class="bar"><div style="width:0%"></div></div>
+    <div class="small state">Waiting in line…</div><div class="bar"><div style="width:0%"></div></div>
     <div class="row-actions"><button class="btn ghost sm cancel">Cancel</button></div>`;
   li.querySelector(".muted").textContent = url;
   jobsEl.prepend(li);
   $("#jobs-card").hidden = false;
-  const job = { id, url, kind, args, li, cancelled: false };
   li.querySelector(".cancel").onclick = async () => {
-    job.cancelled = true;
     li.querySelector(".state").textContent = "Cancelling…";
-    try { await Ytdl.cancel({ id }); } catch { /* not started yet */ }
+    try { await Ytdl.cancel({ id }); } catch { /* already finished */ }
   };
-  queue.push(job);
   rowOf.set(id, li);
-  pump();
+  return li;
 }
 
-async function pump() {
-  if (running) return;
-  const job = queue.shift();
-  if (!job) return;
-  running = true;
-  const st = job.li.querySelector(".state"), bar = job.li.querySelector(".bar > div");
-  if (job.cancelled) { st.textContent = "Cancelled"; finishJob(job); return; }
-  st.textContent = "Getting video details…";
+function jobFailed(li, msg) {
+  li.querySelector(".state").innerHTML = msg === "Cancelled" ? "Cancelled" : `<span class="err">❌ ${esc(friendly(msg))}</span>`;
+  li.querySelector(".cancel")?.remove();
+  jobDone();
+}
+
+function jobDone() {
+  setTimeout(() => { if (!jobsEl.querySelector(".cancel") && !jobsEl.children.length) $("#jobs-card").hidden = true; }, 3000);
+}
+
+async function addJob(url, kind, args) {
+  const id = "j" + Date.now() + Math.random().toString(36).slice(2, 6);
+  const li = jobRow(id, url, kind);
   try {
-    const args = store.get("dlTor", false) ? [...job.args, "--proxy", "socks5://127.0.0.1:9050"] : job.args;
-    const res = await Ytdl.download({ url: job.url, id: job.id, args });
-    bar.style.width = "100%";
-    st.textContent = "✅ Downloaded";
+    const all = store.get("dlTor", false) ? [...args, "--proxy", "socks5://127.0.0.1:9050"] : args;
+    const res = await Ytdl.download({ url, id, kind, args: all });
+    li.querySelector(".bar > div").style.width = "100%";
+    li.querySelector(".state").textContent = "✅ Downloaded";
+    li.querySelector(".cancel")?.remove();
     for (const f of res.files) await deliver(f);
-    setTimeout(() => job.li.remove(), 2500);
+    setTimeout(() => li.remove(), 2500);
+    jobDone();
   } catch (e) {
-    const msg = String(e?.message || e);
-    st.innerHTML = msg === "Cancelled" ? "Cancelled" : `<span class="err">❌ ${esc(friendly(msg))}</span>`;
-    job.li.querySelector(".cancel").remove();
+    jobFailed(li, String(e?.message || e));
   }
-  finishJob(job);
 }
-function finishJob() {
-  running = false;
-  if (!queue.length && !jobsEl.querySelector(".cancel")) setTimeout(() => { if (!jobsEl.children.length) $("#jobs-card").hidden = true; }, 3000);
-  pump();
+
+// downloads that were started before the app was closed and opened again
+async function resumeJobs() {
+  try {
+    const { jobs } = await Ytdl.activeJobs();
+    for (const j of jobs) if (!rowOf.has(j.id)) {
+      const li = jobRow(j.id, j.url, j.kind);
+      if (j.started) li.querySelector(".state").textContent = "Downloading in the background…";
+    }
+  } catch { /* old engine */ }
+  await takeFinished();
 }
+
+async function takeFinished() {
+  try {
+    const { files } = await Ytdl.takeFinished();
+    for (const f of files || []) addFile({ name: f.name, uri: f.uri, where: f.where, mime: f.mime, size: f.size });
+    if (files?.length) toast(`✅ ${files.length} download${files.length > 1 ? "s" : ""} finished while the app was closed — saved in Download/SK Downloader`);
+  } catch { /* nothing */ }
+}
+
 function friendly(msg) {
   if (/proxy|SOCKS|127\.0\.0\.1:9050/i.test(msg) && store.get("dlTor", false)) return "Tor is not running — open Orbot and tap START, or turn off “Download through Tor” in Settings.";
   if (/Unsupported URL/i.test(msg)) return "This website or link is not supported.";
@@ -153,16 +169,31 @@ if (native) {
     if (!li) return;
     const pct = Math.max(0, Math.min(100, p.percent));
     li.querySelector(".bar > div").style.width = pct + "%";
-    li.querySelector(".state").textContent = pct >= 100 || /Merger|ExtractAudio|ffmpeg/i.test(p.line || "")
-      ? "Finishing (joining video and sound)…"
-      : `Downloading ${pct.toFixed(1)}%${p.eta > 0 ? ` · ${Math.ceil(p.eta / 60)} min left` : ""}`;
+    li.querySelector(".state").textContent = !p.line && pct === 0
+      ? "Getting video details…"
+      : pct >= 100 || /Merger|ExtractAudio|ffmpeg/i.test(p.line || "")
+        ? "Finishing (joining video and sound)…"
+        : `Downloading ${pct.toFixed(1)}%${p.eta > 0 ? ` · ${Math.ceil(p.eta / 60)} min left` : ""}`;
+  });
+  // a job that belonged to an earlier (closed) screen ended
+  Ytdl.addListener("away", async (p) => {
+    const li = rowOf.get(p.id);
+    if (p.ok) {
+      await takeFinished();
+      if (li) { li.querySelector(".state").textContent = "✅ Saved in Download/SK Downloader"; li.querySelector(".cancel")?.remove(); setTimeout(() => li.remove(), 2500); jobDone(); }
+    } else if (li && li.querySelector(".cancel")) jobFailed(li, p.error || "Failed");
   });
 }
 
 // ---------- saving ----------
+const whenVisible = () => document.hidden
+  ? new Promise((ok) => document.addEventListener("visibilitychange", function on() { if (!document.hidden) { document.removeEventListener("visibilitychange", on); ok(); } }))
+  : Promise.resolve();
+
 async function deliver(f) {
   let rec;
   if (store.get("saveMode", "ask") === "ask") {
+    await whenVisible(); // the "Save as" screen can only open while the app is on screen
     try {
       const r = await Ytdl.saveAs({ path: f.path });
       if (r.saved) { rec = { name: r.name, uri: r.uri, where: "the folder you chose" }; }
@@ -245,6 +276,10 @@ applyTheme();
 darkQuery.addEventListener?.("change", () => applyTheme());
 // preview while choosing
 ["#theme", "#accent"].forEach((s) => $(s).addEventListener("change", () => applyTheme($("#theme").value, $("#accent").value)));
+
+// ---------- help ----------
+$("#open-help").onclick = () => ($("#help").hidden = false);
+$("#close-help").onclick = () => ($("#help").hidden = true);
 
 // ---------- settings ----------
 $("#open-settings").onclick = () => {
@@ -503,6 +538,7 @@ async function runEdit({ uri, args, ext, name, duration, label }) {
   const useOpened = (d) => d?.uri && playFile({ uri: d.uri, name: d.name || "Video" });
   Ytdl.addListener("opened", useOpened);
   Ytdl.takeOpened().then(useOpened).catch(() => {});
+  resumeJobs();
   try {
     const r = await Ytdl.init();
     $("#engine").textContent = `Engine ready · yt-dlp ${r.version}`;
