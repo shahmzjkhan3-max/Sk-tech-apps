@@ -41,6 +41,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller mss pillow cryptography PyAudioWPatch "websockets>=13"  # phone remote (screen, crypto, sound, SK relay)
           pip install "PySide6-WebEngine>=6.8"  # SK Browser (Chromium engine)
+          pip install "libtorrent>=2.0"  # SK Finder engine (peer-to-peer)
       - name: FFmpeg and Deno for Windows
         shell: bash
         run: |
@@ -53,6 +54,8 @@ jobs:
           ls -la ffmpeg
       - name: Phone remote self-test (real Windows)
         run: python windows/selftest_remote.py
+      - name: SK Finder self-test (real internet — Archive + Commons, engine)
+        run: python finder.py "exercise" all
       - name: SK Browser self-test (real Windows)
         env: { SK_SELFTEST_OUT: "${{ runner.temp }}/browser-src.json" }
         run: python windows/browser.py --selftest
@@ -65,6 +68,7 @@ jobs:
           --collect-all yt_dlp --collect-all yt_dlp_ejs
           --collect-all pyaudiowpatch --collect-submodules websockets --hidden-import mss --hidden-import remote
           --hidden-import browser --hidden-import PySide6.QtWebEngineWidgets --hidden-import PySide6.QtNetwork
+          --hidden-import finder --collect-all libtorrent
           windows/launcher.py
       - name: Quick self-test
         shell: bash
@@ -83,6 +87,13 @@ jobs:
           $p = Start-Process -FilePath "dist\SK Downloader\SK Downloader.exe" -ArgumentList "--browser","--selftest" -Wait -PassThru
           Get-Content $env:SK_SELFTEST_OUT -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { Get-Content "$env:APPDATA\SK Downloader\log.txt" -Tail 40 -ErrorAction SilentlyContinue; exit 1 }
+      - name: SK Finder engine self-test (packed .exe)
+        shell: pwsh
+        run: |
+          $env:SK_SELFTEST_OUT = "$env:RUNNER_TEMP\finder-exe.json"
+          $p = Start-Process -FilePath "dist\SK Downloader\SK Downloader.exe" -ArgumentList "--finder-selftest" -Wait -PassThru
+          Get-Content $env:SK_SELFTEST_OUT -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { exit 1 }
       - name: Installer (Inno Setup)
         shell: pwsh
         run: |

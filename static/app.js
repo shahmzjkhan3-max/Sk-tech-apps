@@ -43,7 +43,14 @@ form.addEventListener("submit", async (ev) => {
 });
 
 window.SKrefresh = () => { refreshJobs(); refreshFiles(); };
-const labels = { queued: "⏳ Waiting", downloading: "⬇ Downloading", processing: "⚙ Processing", done: "✅ Done", error: "❌ Failed" };
+const labels = { queued: "⏳ Waiting", downloading: "⬇ Downloading", processing: "⚙ Processing", done: "✅ Done", error: "❌ Failed", paused: "⏸ Paused" };
+async function jobAction(path, fields) {
+  const body = new FormData(); body.append("csrf", csrf);
+  Object.entries(fields).forEach(([k, v]) => body.append(k, v));
+  const res = await fetch(path, { method: "POST", body });
+  if (!res.ok) { try { alert((await res.json()).error || "Error"); } catch (e) { /* ignore */ } }
+  refreshJobs();
+}
 
 async function refreshJobs() {
   const res = await fetch("/api/jobs");
@@ -57,21 +64,25 @@ async function refreshJobs() {
     box.append(el("div", {}, j.title || j.url));
     let status = labels[j.status] || j.status;
     if (j.step && j.status !== "error") status += ` (${j.step})`;
-    if (j.status === "downloading" && j.percent != null) status += ` ${j.percent}% ${j.speed || ""}`;
+    if ((j.status === "downloading" || j.status === "paused") && j.percent != null) status += ` ${j.percent}% ${j.speed || ""}`;
+    if (j.detail && j.status !== "done" && j.status !== "error") status += " · " + j.detail;
     if (j.error) status += " — " + j.error;
     box.append(el("div", { class: "muted" }, status));
-    if (j.status === "downloading" || j.status === "processing") {
+    if (j.status === "downloading" || j.status === "processing" || j.status === "paused") {
       const bar = el("div", { class: "bar" }), fill = el("div");
       fill.style.width = (j.percent || 0) + "%";
       bar.append(fill); box.append(bar);
     }
     li.append(box);
-    if (j.edit && (j.status === "queued" || j.status === "processing")) {
+    const running = ["queued", "processing", "downloading", "paused"].includes(j.status);
+    if (j.finder === "engine" && (j.status === "downloading" || j.status === "paused")) {
+      const p = el("button", { class: "link" }, j.status === "paused" ? "▶ Resume" : "⏸ Pause");
+      p.onclick = () => jobAction("/api/finder/pause", { id: j.id, on: j.status === "paused" ? "0" : "1" });
+      li.append(p);
+    }
+    if ((j.edit || j.finder) && running && !(j.finder && j.status === "processing")) {
       const c = el("button", { class: "link del" }, "Cancel");
-      c.onclick = async () => {
-        const body = new FormData(); body.append("csrf", csrf); body.append("id", j.id);
-        await fetch("/api/jobs/cancel", { method: "POST", body });
-      };
+      c.onclick = () => { if (j.edit || confirm("Cancel this download?")) jobAction("/api/jobs/cancel", { id: j.id }); };
       li.append(c);
     }
     if (j.status === "done" && j.filenames) {
@@ -140,7 +151,7 @@ async function tick() {
   const jobs = (await refreshJobs()) || [];
   const done = jobs.filter((j) => j.status === "done").length;
   if (done !== lastDone) { lastDone = done; refreshFiles(); }
-  const busy = jobs.some((j) => ["queued", "downloading", "processing"].includes(j.status));
+  const busy = jobs.some((j) => ["queued", "downloading", "processing", "paused"].includes(j.status));
   setTimeout(tick, busy ? 1000 : 4000);
 }
 tick();

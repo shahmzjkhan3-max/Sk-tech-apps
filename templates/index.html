@@ -58,6 +58,24 @@
   <div id="form-error" class="flash error hidden"></div>
 </div>
 
+<div class="card" id="finder">
+  <h1>🔎 SK Finder</h1>
+  <p class="muted">Naam likhein aur dhoondein — movies, dramay, cartoon, exercise, naat/tilawat, kitabein, software… sirf free aur jaiz jagahon se. Upar se search engine badal kar dekh sakte hain.</p>
+  <form id="fd-form">
+    <label>Search engine <select id="fd-src"></select></label>
+    <div class="row"><input id="fd-q" placeholder="Kya dhoondna hai? e.g. exercise, cartoon, Quran" autocomplete="off"><button id="fd-go">🔎 Search</button></div>
+  </form>
+  <div id="fd-msg" class="muted"></div>
+  <ul id="fd-results" class="list"></ul>
+  <details class="fd-more">
+    <summary>🧲 Paas link ya file hai? (magnet / .torrent)</summary>
+    <div class="row"><input id="fd-magnet" placeholder="magnet:?xt=urn:btih:…" autocomplete="off"><button id="fd-magnet-go" type="button">⬇ Download</button></div>
+    <label>.torrent file <input id="fd-file" type="file" accept=".torrent,application/x-bittorrent"></label>
+    <p class="muted">Sirf wahi cheez download karein jis ki ijazat ho (free / apni / public domain). Download ke dauraan doosre log bhi aap se hissa le sakte hain; mukammal hote hi SK engine share karna band kar deta hai.</p>
+  </details>
+  <div id="fd-err" class="flash error hidden"></div>
+</div>
+
 <div class="card">
   <h2>Progress</h2>
   <ul id="jobs" class="list"><li class="muted">No downloads yet.</li></ul>
@@ -155,4 +173,5 @@
 </div>
 <script src="{{ url_for('static', filename='app.js') }}"></script>
 <script src="{{ url_for('static', filename='media.js') }}"></script>
+<script src="{{ url_for('static', filename='finder.js') }}"></script>
 {% endblock %}

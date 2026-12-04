@@ -93,6 +93,14 @@ def start():
 
 
 def main():
+    if "--finder-selftest" in sys.argv:  # CI: is the SK Finder engine packed into the .exe?
+        import json as _json
+        import finder
+        res = finder.selftest()
+        out = os.environ.get("SK_SELFTEST_OUT")
+        if out:
+            Path(out).write_text(_json.dumps(res), encoding="utf-8")
+        sys.exit(0 if res.get("engine") and res.get("magnet_ok") else 1)
     if "--browser" in sys.argv:  # SK Browser window (started by open_browser)
         import browser
         sys.exit(browser.main(sys.argv[1:]))

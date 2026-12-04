@@ -31,6 +31,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import yt_dlp
 
+import finder
+
 BASE_DIR = Path(__file__).resolve().parent
 # inside the Windows .exe (PyInstaller) templates/static are unpacked to sys._MEIPASS
 RES_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR))
@@ -1135,6 +1137,111 @@ def api_cancel():
     p = _procs.get(job_id)
     if p:
         p.kill()
+    return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------- SK Finder (free, legal sources + SK engine)
+
+def _finder_job(title: str, kind: str) -> str:
+    job_id = uuid.uuid4().hex
+    with jobs_lock:
+        jobs[job_id] = {"id": job_id, "url": title, "title": title, "status": "queued", "percent": 0,
+                        "owner": g.user["id"], "created": time.time(), "finder": kind}
+    return job_id
+
+
+def _finder_start(jid: str, target, **kw):
+    out_dir = user_dir(g.user["id"])
+    work = DOWNLOAD_DIR / ".tmp" / jid
+
+    def update(**fields):
+        fields = {k: v for k, v in fields.items() if v is not None or k in ("percent",)}
+        update_job(jid, **fields)
+
+    def cancelled():
+        with jobs_lock:
+            return bool(jobs.get(jid, {}).get("cancelled"))
+
+    threading.Thread(target=target, daemon=True, args=(), kwargs=dict(kw, work=work, out_dir=out_dir,
+                                                                       update=update, cancelled=cancelled)).start()
+
+
+@app.route("/api/finder/sources")
+@login_required
+def finder_sources():
+    return jsonify(sources=[{"id": i, "name": n} for i, n in finder.SOURCES], engine=finder.engine_available())
+
+
+@app.route("/api/finder/search")
+@login_required
+def finder_search():
+    src = request.args.get("src", "all")
+    if src not in finder.SOURCE_IDS:
+        return jsonify(error="Unknown source"), 400
+    results, problems = finder.search(request.args.get("q", ""), src)
+    return jsonify(results=results, problems=problems)
+
+
+@app.route("/api/finder/files")
+@login_required
+def finder_files():
+    try:
+        return jsonify(files=finder.archive_files(request.args.get("id", "")))
+    except Exception as e:  # noqa: BLE001
+        return jsonify(error=f"Could not read the file list ({type(e).__name__})"), 502
+
+
+@app.route("/api/finder/get", methods=["POST"])
+@login_required
+def finder_get():
+    kind = request.form.get("kind", "")
+    title = request.form.get("title", "").strip()[:200] or "Download"
+    if kind == "url":
+        url = request.form.get("url", "")
+        if not finder.allowed_direct(url):
+            return jsonify(error="This address is not allowed"), 400
+        name = urllib.parse.unquote(urlparse(url).path.rsplit("/", 1)[-1])[:180] or "file"
+        job_id = _finder_job(name, "direct")
+        _finder_start(job_id, finder.run_direct, url=url, name=name)
+    elif kind in ("archive", "magnet", "torrent"):
+        if not finder.engine_available():
+            return jsonify(error="The SK engine is not available here — use the single files instead."), 400
+        if kind == "archive":
+            ident = request.form.get("id", "")
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,120}", ident):
+                return jsonify(error="Bad item"), 400
+            job_id = _finder_job(title, "engine")
+            _finder_start(job_id, finder.run_engine, job_id=job_id,
+                          torrent_url=f"https://archive.org/download/{ident}/{ident}_archive.torrent")
+        elif kind == "magnet":
+            m = request.form.get("magnet", "").strip()
+            if not finder.valid_magnet(m):
+                return jsonify(error="This is not a magnet link (magnet:?xt=urn:btih:…)"), 400
+            dn = urllib.parse.parse_qs(urlparse(m).query).get("dn", [""])[0][:200]
+            job_id = _finder_job(dn or "Magnet link", "engine")
+            _finder_start(job_id, finder.run_engine, job_id=job_id, magnet=m)
+        else:
+            f = request.files.get("file")
+            data = f.read(finder.MAX_TORRENT_FILE + 1) if f else b""
+            if not data or len(data) > finder.MAX_TORRENT_FILE or not data.startswith(b"d"):
+                return jsonify(error="Choose a .torrent file"), 400
+            job_id = _finder_job((f.filename or "file.torrent")[:200], "engine")
+            _finder_start(job_id, finder.run_engine, job_id=job_id, data=data)
+    else:
+        return jsonify(error="Unknown kind"), 400
+    return jsonify(id=job_id)
+
+
+@app.route("/api/finder/pause", methods=["POST"])
+@login_required
+def finder_pause():
+    job_id = request.form.get("id", "")
+    with jobs_lock:
+        j = jobs.get(job_id)
+        if not j or j["owner"] != g.user["id"]:
+            abort(404)
+    if not finder.pause(job_id, request.form.get("on") == "1"):
+        return jsonify(error="Not running"), 400
     return jsonify(ok=True)
 
 
