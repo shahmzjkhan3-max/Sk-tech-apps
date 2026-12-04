@@ -39,7 +39,7 @@ jobs:
       - name: Python packages
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller mss pillow cryptography PyAudioWPatch  # last four: phone remote (screen, crypto, sound)
+          pip install -r requirements.txt pyinstaller mss pillow cryptography PyAudioWPatch "websockets>=13"  # phone remote (screen, crypto, sound, SK relay)
           pip install "PySide6-WebEngine>=6.8"  # SK Browser (Chromium engine)
       - name: FFmpeg and Deno for Windows
         shell: bash
@@ -63,7 +63,7 @@ jobs:
           --add-data "templates;templates" --add-data "static;static"
           --add-data "ffmpeg;ffmpeg" --add-data "windows/icon.ico;."
           --collect-all yt_dlp --collect-all yt_dlp_ejs
-          --collect-all pyaudiowpatch --hidden-import mss --hidden-import remote
+          --collect-all pyaudiowpatch --collect-submodules websockets --hidden-import mss --hidden-import remote
           --hidden-import browser --hidden-import PySide6.QtWebEngineWidgets --hidden-import PySide6.QtNetwork
           windows/launcher.py
       - name: Quick self-test

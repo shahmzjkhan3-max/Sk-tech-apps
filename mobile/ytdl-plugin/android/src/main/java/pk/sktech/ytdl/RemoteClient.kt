@@ -17,6 +17,19 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import java.nio.ByteBuffer
 import java.security.KeyFactory
 import java.security.KeyPair
@@ -166,10 +179,119 @@ class RemoteClient(private val ctx: Context) {
         return found.values.toList()
     }
 
+    // ---------- the line under a connection: same Wi-Fi (TCP) or the SK relay (internet) ----------
+    interface Link {
+        val input: InputStream
+        val output: OutputStream
+        var timeout: Int
+        val viaInternet: Boolean
+        fun close()
+    }
+
+    class TcpLink(private val sock: Socket) : Link {
+        override val input: InputStream = sock.getInputStream()
+        override val output: OutputStream = sock.getOutputStream()
+        override var timeout: Int
+            get() = sock.soTimeout
+            set(v) { sock.soTimeout = v }
+        override val viaInternet = false
+        override fun close() { try { sock.close() } catch (e: Exception) { } }
+    }
+
+    /**
+     * The SK relay: a WebSocket to wss://…/p/<SK ID>. The relay only passes bytes along —
+     * everything inside is already encrypted end-to-end (the relay cannot read or change it).
+     */
+    class RelayLink(skId: String) : Link {
+        private val q = LinkedBlockingQueue<ByteArray>()
+        private val ready = CountDownLatch(1)
+        @Volatile private var ended = false
+        @Volatile private var failure: String? = null
+        @Volatile private var isReady = false
+        private var cur = ByteArray(0)
+        private var pos = 0
+        override var timeout = 0
+        override val viaInternet = true
+        private val ws: WebSocket = http.newWebSocket(Request.Builder().url("$RELAY_URL/p/$skId").build(), object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) { if (text == "ready") { isReady = true; ready.countDown() } }
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) { q.put(bytes.toByteArray()) }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); end(null) }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { end(null) }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                end(if (response?.code == 404) "offline" else (t.message ?: t.javaClass.simpleName))
+            }
+        })
+
+        init {
+            if (!ready.await(25, TimeUnit.SECONDS) || !isReady) {
+                close()
+                throw RemoteError(when (failure) {
+                    "offline" -> "The computer is not online right now.\n\nOn the computer: SK Downloader must be open (it can stay in the tray), the phone remote must be on, and the computer must be awake (not sleeping) with internet."
+                    null -> "The computer did not answer through the internet. Check that SK Downloader is open on it and try again."
+                    else -> "No internet connection to the SK relay ($failure). Check this phone's internet."
+                }, if (failure == "offline") "offline" else "relay")
+            }
+        }
+
+        private fun end(f: String?) {
+            if (ended) return
+            if (failure == null) failure = f
+            ended = true
+            q.offer(EOF)
+            ready.countDown()
+        }
+
+        override val input = object : InputStream() {
+            override fun read(): Int {
+                val b = ByteArray(1)
+                return if (read(b, 0, 1) < 0) -1 else b[0].toInt() and 0xff
+            }
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (len == 0) return 0
+                while (pos >= cur.size) {
+                    val n = if (timeout > 0) q.poll(timeout.toLong(), TimeUnit.MILLISECONDS)
+                        ?: throw java.net.SocketTimeoutException("timeout") else q.take()
+                    if (n === EOF) { q.offer(EOF); return -1 }
+                    cur = n; pos = 0
+                }
+                val k = minOf(len, cur.size - pos)
+                System.arraycopy(cur, pos, b, off, k)
+                pos += k
+                return k
+            }
+        }
+
+        override val output = object : OutputStream() {
+            private val buf = ByteArrayOutputStream()
+            override fun write(b: Int) { buf.write(b) }
+            override fun write(b: ByteArray, off: Int, len: Int) { buf.write(b, off, len) }
+            override fun flush() {
+                val d = buf.toByteArray(); buf.reset()
+                var i = 0
+                while (i < d.size) {
+                    val n = minOf(RELAY_CHUNK, d.size - i)
+                    if (ended || !ws.send(d.toByteString(i, n))) throw IOException("The internet connection to the computer was closed")
+                    i += n
+                }
+            }
+        }
+
+        override fun close() { end(null); try { ws.close(1000, null) } catch (e: Exception) { } }
+
+        companion object {
+            private val EOF = ByteArray(0)
+            private val http: OkHttpClient by lazy {
+                OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS)
+                    .pingInterval(20, TimeUnit.SECONDS).build()
+            }
+        }
+    }
+
     // ---------- one encrypted connection ----------
-    class Connection(private val sock: Socket, private val ktx: ByteArray, private val krx: ByteArray) {
-        private val input = DataInputStream(sock.getInputStream().buffered(65536))
-        private val output = DataOutputStream(sock.getOutputStream())
+    class Connection(private val link: Link, private val ktx: ByteArray, private val krx: ByteArray) {
+        private val input = DataInputStream(link.input.buffered(65536))
+        private val output = DataOutputStream(link.output)
+        val viaInternet get() = link.viaInternet
         private var ntx = 0L
         private var nrx = 0L
         var computerName = ""
@@ -199,7 +321,7 @@ class RemoteClient(private val ctx: Context) {
             return JSONObject(String(p, 1, p.size - 1, Charsets.UTF_8))
         }
 
-        fun close() { try { sock.close() } catch (e: Exception) { } }
+        fun close() = link.close()
     }
 
     /**
@@ -207,18 +329,38 @@ class RemoteClient(private val ctx: Context) {
      * New computers need [password]; then [onWaiting] gets the 6-digit code shown on both screens
      * while the computer's owner presses Allow. Returns the connection and the computer's details.
      */
-    fun connect(host: String, port: Int, password: String?, expectPub: String?, onWaiting: (String) -> Unit): Pair<Connection, Computer> {
+    fun connect(host: String, port: Int, password: String?, expectPub: String?, connectMs: Int = 5000, onWaiting: (String) -> Unit): Pair<Connection, Computer> {
         val sock = Socket()
         try {
             try {
-                sock.connect(InetSocketAddress(host, port), 5000)
+                sock.connect(InetSocketAddress(host, port), connectMs)
             } catch (e: java.net.SocketTimeoutException) {
                 throw RemoteError(unreachable(host), "unreachable")
             }
             sock.tcpNoDelay = true
-            sock.soTimeout = 20000
-            val input = DataInputStream(sock.getInputStream())
-            val output = DataOutputStream(sock.getOutputStream())
+        } catch (e: RemoteError) {
+            try { sock.close() } catch (x: Exception) { }
+            throw e
+        } catch (e: Exception) {
+            try { sock.close() } catch (x: Exception) { }
+            throw RemoteError(when (e) {
+                is java.net.NoRouteToHostException -> unreachable(host)
+                is java.net.ConnectException -> if (e.message?.contains("ECONNREFUSED") != true) unreachable(host) else "The computer refused the connection: open SK Downloader there and tick “Let my phone see and control this computer”."
+                else -> "Connection failed: ${e.message ?: e.javaClass.simpleName}"
+            }, "unreachable")
+        }
+        return handshake(TcpLink(sock), host, port, password, expectPub, onWaiting)
+    }
+
+    /** Same as [connect], but through the internet (SK relay) — works from anywhere, no IP needed. */
+    fun connectRelay(skId: String, password: String?, expectPub: String?, onWaiting: (String) -> Unit): Pair<Connection, Computer> =
+        handshake(RelayLink(skId), null, PORT, password, expectPub, onWaiting)
+
+    private fun handshake(link: Link, host: String?, port: Int, password: String?, expectPub: String?, onWaiting: (String) -> Unit): Pair<Connection, Computer> {
+        try {
+            link.timeout = 20000
+            val input = DataInputStream(link.input)
+            val output = DataOutputStream(link.output)
             val eph = genKey()
             val name = phoneName.toByteArray(Charsets.UTF_8).let { it.copyOf(minOf(it.size, 60)) }
             val phoneHello = MAGIC + encode(identity.public) + encode(eph.public) + deviceId + byteArrayOf(name.size.toByte()) + name
@@ -238,33 +380,33 @@ class RemoteClient(private val ctx: Context) {
             val ss = decode(compStatic, params)
             val ikm = dh(eph.private, se) + dh(identity.private, se) + dh(eph.private, ss)
             val okm = hkdf(MessageDigest.getInstance("SHA-256").digest(phoneHello + compHello), ikm, INFO, 68)
-            val conn = Connection(sock, okm.copyOfRange(0, 32), okm.copyOfRange(32, 64))
+            val conn = Connection(link, okm.copyOfRange(0, 32), okm.copyOfRange(32, 64))
             val code = "%06d".format((ByteBuffer.wrap(okm, 64, 4).int.toLong() and 0xffffffffL) % 1_000_000)
             conn.send(JSONObject().put("t", "hello").put("pw", password ?: ""))
             while (true) {
                 val m = conn.recvJson()
                 when (m.optString("t")) {
-                    "wait" -> { sock.soTimeout = 100_000; onWaiting(code) }
+                    "wait" -> { link.timeout = 100_000; onWaiting(code) }
                     "err" -> throw RemoteError(m.optString("msg", "Refused"), m.optString("code").ifEmpty { null })
                     "ok" -> {
-                        sock.soTimeout = 0
+                        link.timeout = 0
                         conn.computerName = m.optString("name", compName)
                         conn.monitors = m.optInt("monitors", 1)
-                        val addrs = mutableListOf(host)
+                        val addrs = mutableListOf<String>()
+                        if (host != null) addrs.add(host)
                         m.optJSONArray("addrs")?.let { a -> for (i in 0 until a.length()) a.getString(i).let { if (it !in addrs) addrs.add(it) } }
                         return conn to Computer(compId, conn.computerName, hex(compStatic), addrs, port, System.currentTimeMillis())
                     }
                 }
             }
         } catch (e: RemoteError) {
-            try { sock.close() } catch (x: Exception) { }
+            link.close()
             throw e
         } catch (e: Exception) {
-            try { sock.close() } catch (x: Exception) { }
+            link.close()
             throw RemoteError(when (e) {
                 is java.net.SocketTimeoutException -> "The computer was reached but did not reply. Close SK Downloader on the computer (also from the tray) and open it again."
-                is java.net.NoRouteToHostException -> unreachable(host)
-                is java.net.ConnectException -> if (e.message?.contains("ECONNREFUSED") != true) unreachable(host) else "The computer refused the connection: open SK Downloader there and tick “Let my phone see and control this computer”."
+                is java.io.EOFException -> "The computer closed the connection. Check that the phone remote is on in SK Downloader and try again."
                 else -> "Connection failed: ${e.message ?: e.javaClass.simpleName}"
             })
         }
@@ -281,22 +423,40 @@ class RemoteClient(private val ctx: Context) {
         val mine = myAddresses()
         val wifi = mine.filter { it.first.startsWith("wlan") || it.first.startsWith("eth") }
         val b = StringBuilder("The computer ($host) could not be reached.\n\n")
-        val tailscale = host.startsWith("100.")
+        val tailscale = host.startsWith("100.") // a Tailscale / VPN address
         if (!tailscale && wifi.isEmpty()) {
-            b.append("❗ This phone is not on Wi-Fi (mobile data only). Turn on Wi-Fi and join the same network as the computer — or use Tailscale.\n\n")
+            b.append("❗ This phone is not on Wi-Fi (mobile data only). Turn on Wi-Fi and join the same network as the computer — or connect through the internet with the computer's SK ID.\n\n")
         } else if (!tailscale) {
             val same = wifi.any { it.second.substringBeforeLast('.') == host.substringBeforeLast('.') }
             b.append("This phone: ${wifi.joinToString { it.second }} (Wi-Fi)\n")
-            if (!same) b.append("❗ The phone and the computer are on DIFFERENT networks (addresses do not match). Join the same Wi-Fi as the computer — or use Tailscale.\n")
+            if (!same) b.append("❗ The phone and the computer are on DIFFERENT networks (addresses do not match). Join the same Wi-Fi as the computer — or connect through the internet with the computer's SK ID.\n")
             b.append("\n")
         }
         b.append("If both are on the same Wi-Fi: on the computer, in the SK Downloader window press “Fix Windows Firewall” and click Yes. ")
-        b.append("Some office / guest Wi-Fi blocks devices from talking to each other — then use Tailscale.")
+        b.append("Some office / guest Wi-Fi blocks devices from talking to each other — then connect through the internet with the computer's SK ID.")
         return b.toString()
     }
 
     companion object {
         const val PORT = 47390
+        const val RELAY_URL = "wss://sk-relay.skremote-9b181b.workers.dev"
+        const val RELAY_CHUNK = 256 * 1024
+
+        /** The computer's 9-digit SK ID (same formula as windows/remote.py sk_id). */
+        fun skId(computerIdHex: String): String {
+            val d = MessageDigest.getInstance("SHA-256").digest("SKR1-id".toByteArray(Charsets.US_ASCII) + hex(computerIdHex))
+            return "%09d".format(BigInteger(1, d.copyOf(8)).mod(BigInteger.valueOf(1_000_000_000L)).toLong())
+        }
+
+        fun prettyId(id: String) = if (id.length == 9) "${id.substring(0, 3)} ${id.substring(3, 6)} ${id.substring(6)}" else id
+
+        /** Is this phone on Wi-Fi / cable (so trying the computer's local addresses makes sense)? */
+        fun onLocalNetwork(): Boolean = try {
+            NetworkInterface.getNetworkInterfaces().toList().any { ni ->
+                ni.isUp && !ni.isLoopback && (ni.name.startsWith("wlan") || ni.name.startsWith("eth") || ni.name.startsWith("tailscale")) &&
+                    ni.inetAddresses.toList().any { it is java.net.Inet4Address }
+            }
+        } catch (e: Exception) { true }
         const val DISCOVERY_PORT = 47391
         const val T_JSON = 1
         const val T_JPEG = 2

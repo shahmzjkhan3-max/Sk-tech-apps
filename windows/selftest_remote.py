@@ -54,25 +54,56 @@ class NoInput:
         return lambda *a: None
 
 
-srv = remote.RemoteServer(st, scr, NoInput(), UI(), port=47590, discovery_port=47591)
+def phone_session(sock, label):
+    """The phone's side of the protocol (as in the Android app): pair with the password, get a frame."""
+    static, eph = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+    hello = remote.make_hello(remote.pub_bytes(static), remote.pub_bytes(eph), b"\0" * 16, "CI phone")
+    remote.send_frame(sock, hello)
+    ch_hello = remote.recv_frame(sock)
+    c = remote.parse_hello(ch_hello)
+    assert c["static"] == st.pub, "computer key mismatch"
+    se, ss = remote.load_pub(c["eph"]), remote.load_pub(c["static"])
+    k1, k2, code = remote.derive(eph.exchange(ec.ECDH(), se), static.exchange(ec.ECDH(), se),
+                                 eph.exchange(ec.ECDH(), ss), hello, ch_hello)
+    ch = remote.Channel(sock, k1, k2)
+    ch.send_json({"t": "hello", "pw": "secret1"})
+    assert ch.recv_json()["t"] == "wait"
+    ok = ch.recv_json()
+    assert ok["t"] == "ok", ok
+    t0, frames, size = time.time(), 0, 0
+    while frames < 5:
+        kind, data = ch.recv()
+        if kind == remote.T_JPEG:
+            assert data[:2] == b"\xff\xd8"
+            frames += 1
+            size += len(data)
+            ch.send_json({"t": "ack"})
+    print(f"{label}: encrypted round trip ok, {frames} frames ({size // frames} bytes each) in {time.time() - t0:.1f} s")
+    ch.send_json({"t": "bye"})
+    time.sleep(0.5)
+
+
+def phone_via_relay(url, computer_id):
+    """A phone on mobile data: through the SK relay (no address, no VPN)."""
+    ws = remote._ws_connect(f"{url.rstrip('/')}/p/{computer_id}")
+    first = ws.recv(timeout=20)
+    assert first == "ready", first
+    return remote.WsSock(ws)
+
+
+relay_url = None if "--no-relay" in sys.argv else remote.RELAY_URL
+srv = remote.RemoteServer(st, scr, NoInput(), UI(), port=47590, discovery_port=47591, relay_url=relay_url)
 srv.start()
-sock = socket.create_connection(("127.0.0.1", 47590), timeout=10)
-static, eph = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
-hello = remote.make_hello(remote.pub_bytes(static), remote.pub_bytes(eph), b"\0" * 16, "CI phone")
-remote.send_frame(sock, hello)
-ch_hello = remote.recv_frame(sock)
-c = remote.parse_hello(ch_hello)
-se, ss = remote.load_pub(c["eph"]), remote.load_pub(c["static"])
-k1, k2, code = remote.derive(eph.exchange(ec.ECDH(), se), static.exchange(ec.ECDH(), se), eph.exchange(ec.ECDH(), ss), hello, ch_hello)
-ch = remote.Channel(sock, k1, k2)
-ch.send_json({"t": "hello", "pw": "secret1"})
-assert ch.recv_json()["t"] == "wait"
-ok = ch.recv_json()
-assert ok["t"] == "ok", ok
-kind, data = ch.recv()
-assert kind == remote.T_JPEG and data[:2] == b"\xff\xd8"
-print("encrypted round trip ok, frame", len(data), "bytes")
-ch.send_json({"t": "bye"})
-time.sleep(0.5)
+phone_session(socket.create_connection(("127.0.0.1", 47590), timeout=10), "same Wi-Fi")
+if relay_url:
+    for _ in range(40):
+        if srv.relay.state == "online":
+            break
+        time.sleep(0.5)
+    print("relay:", srv.relay.state, relay_url, "SK ID", remote.pretty_id(remote.sk_id(st.id)))
+    assert srv.relay.state == "online", "relay not reachable"
+    sock = phone_via_relay(relay_url, remote.sk_id(st.id))
+    sock.settimeout(30)
+    phone_session(sock, "from anywhere (SK relay)")
 srv.stop()
 print("REMOTE SELFTEST PASSED")

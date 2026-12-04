@@ -29,6 +29,7 @@ import hashlib
 import hmac
 import io
 import json
+import re
 import os
 import secrets
 import socket
@@ -131,6 +132,136 @@ class Channel:
         if kind != T_JSON:
             raise ValueError("unexpected message")
         return json.loads(data.decode("utf-8"))
+
+
+# ---------------------------------------------------------------- SK relay (reach this computer from anywhere)
+RELAY_URL = os.environ.get("SK_RELAY_URL", "wss://sk-relay.skremote-9b181b.workers.dev")
+RELAY_CHUNK = 256 * 1024
+
+
+class WsSock:
+    """Makes a relay WebSocket look like a TCP socket for the code above (bytes in, bytes out)."""
+
+    def __init__(self, ws):
+        self.ws, self.buf, self.timeout = ws, bytearray(), None
+        self.lock = threading.Lock()
+
+    def settimeout(self, t):
+        self.timeout = t
+
+    def setsockopt(self, *a):
+        pass
+
+    def recv(self, n):
+        from websockets.exceptions import ConnectionClosed
+        while not self.buf:
+            try:
+                m = self.ws.recv(timeout=self.timeout)
+            except TimeoutError:
+                raise socket.timeout("timed out") from None
+            except ConnectionClosed:
+                return b""
+            if isinstance(m, bytes):
+                self.buf += m
+        out = bytes(self.buf[:n])
+        del self.buf[:n]
+        return out
+
+    def sendall(self, data):
+        from websockets.exceptions import ConnectionClosed
+        try:
+            with self.lock:
+                for i in range(0, len(data), RELAY_CHUNK):
+                    self.ws.send(bytes(data[i:i + RELAY_CHUNK]))
+        except ConnectionClosed as e:
+            raise OSError("relay closed") from e
+
+    def shutdown(self, how=None):
+        self.close()
+
+    def close(self):
+        try:
+            self.ws.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _ws_connect(url):
+    from websockets.sync.client import connect
+    return connect(url, open_timeout=15, close_timeout=3, max_size=None, ping_interval=20, ping_timeout=20,
+                   compression=None)
+
+
+def sk_id(computer_id: bytes) -> str:
+    """9-digit SK ID of this computer (for the relay; shown in the window as 123 456 789)."""
+    return "%09d" % (int.from_bytes(hashlib.sha256(b"SKR1-id" + computer_id).digest()[:8], "big") % 1_000_000_000)
+
+
+def pretty_id(s: str) -> str:
+    return f"{s[:3]} {s[3:6]} {s[6:]}"
+
+
+class RelayLink:
+    """Keeps one line open to the SK relay; each phone that comes through it gets its own data line,
+    which is served exactly like a phone on the same Wi-Fi (same encryption, password and Allow)."""
+
+    def __init__(self, server, store, url=RELAY_URL):
+        self.server, self.store, self.url = server, store, url.rstrip("/")
+        self.running = False
+        self.state = "starting"  # "online" / "offline: …"
+        self.ws = None
+
+    def key(self):
+        with self.store.lock:
+            if "relay_key" not in self.store.data:
+                self.store.data["relay_key"] = secrets.token_hex(32)
+                self.store.save()
+            return self.store.data["relay_key"]
+
+    def start(self):
+        if not self.running:
+            self.running = True
+            threading.Thread(target=self._loop, daemon=True).start()
+
+    def stop(self):
+        self.running = False
+        ws, self.ws = self.ws, None
+        if ws:
+            try:
+                ws.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self.state = "off"
+
+    def _loop(self):
+        wait = 3
+        while self.running:
+            try:
+                ws = _ws_connect(f"{self.url}/h/{sk_id(self.store.id)}?k={self.key()}")
+                self.ws, self.state, wait = ws, "online", 3
+                for msg in ws:
+                    if not self.running:
+                        break
+                    if isinstance(msg, str) and msg.startswith("{"):
+                        d = json.loads(msg)
+                        if d.get("t") == "open" and re.fullmatch(r"[0-9a-f]{16}", str(d.get("ch", ""))):
+                            threading.Thread(target=self._take, args=(d["ch"],), daemon=True).start()
+            except Exception as e:  # noqa: BLE001 - no internet, relay down …: try again later
+                self.state = f"offline ({type(e).__name__})"
+            self.ws = None
+            if self.running:
+                self.state = self.state if self.state.startswith("offline") else "offline"
+                time.sleep(wait)
+                wait = min(wait * 2, 60)
+
+    def _take(self, ch):
+        try:
+            ws = _ws_connect(f"{self.url}/a/{sk_id(self.store.id)}/{ch}?k={self.key()}")
+        except Exception as e:  # noqa: BLE001
+            print("relay accept:", type(e).__name__, e)
+            return
+        self.server.last_contact = (time.time(), "internet", "connected via SK relay")
+        self.server._serve(WsSock(ws), ("internet (SK relay)", 0))
 
 
 # ---------------------------------------------------------------- Windows DPAPI
@@ -275,8 +406,9 @@ class RemoteServer:
     inputs: object with move/button/click/wheel/key/text
     ui: object with ask_allow(phone_name, code, ip) -> bool (may block), connected(session), disconnected(session)"""
 
-    def __init__(self, store, screen, inputs, ui, port=PORT, discovery_port=DISCOVERY_PORT, audio=None):
+    def __init__(self, store, screen, inputs, ui, port=PORT, discovery_port=DISCOVERY_PORT, audio=None, relay_url=RELAY_URL):
         self.store, self.screen, self.inputs, self.ui = store, screen, inputs, ui
+        self.relay = RelayLink(self, store, relay_url) if relay_url else None  # from anywhere (mobile data …)
         self.audio = audio  # object with open() -> recorder; recorder.read() -> (rate, channels, pcm); recorder.close()
         self.port, self.discovery_port = port, discovery_port
         self.sessions = []
@@ -306,9 +438,13 @@ class RemoteServer:
         except OSError:
             self.udp = None  # finding by name will not work, typing the address still does
         threading.Thread(target=self._accept, daemon=True).start()
+        if self.relay and self.store.data.get("relay", True):
+            self.relay.start()
 
     def stop(self):
         self.running = False
+        if self.relay:
+            self.relay.stop()
         for s in (self.tcp, self.udp):
             try:
                 s and s.close()

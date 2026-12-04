@@ -85,12 +85,12 @@ class RemoteActivity : Activity() {
             list.addView(text("No computer added yet.\n\nOn the computer: open SK Downloader → tick “Let my phone see and control this computer” → set a password. Then tap ➕ below.", 15f, Color.LTGRAY).apply { setPadding(0, dp(8), 0, dp(16)) })
         }
         for (c in computers) {
-            list.addView(card("💻  ${c.name}", c.addrs.take(3).joinToString(" · "), { open(c) }, { manage(c) }))
+            list.addView(card("💻  ${c.name}", "SK ID ${RemoteClient.prettyId(RemoteClient.skId(c.id))}" + (if (c.addrs.isNotEmpty()) "  ·  " + c.addrs.take(2).joinToString(" · ") else ""), { open(c) }, { manage(c) }))
         }
         list.addView(bigButton("➕  Add a computer") { addComputer() }.apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(12)
         })
-        list.addView(text("Away from home (mobile data)? Install the free Tailscale app on the phone and the computer and sign in to both with the same account — then “Type the address” and use the computer's 100.x.x.x address.\n\nLong-press a computer to rename or remove it.", 13f, Color.GRAY).apply { setPadding(0, dp(18), 0, 0) })
+        list.addView(text("🌍 Works from anywhere: on the same Wi-Fi it connects directly; on mobile data or in another country it connects through the internet automatically (still encrypted end-to-end). No VPN, no other app, no IP address needed.\n\nThe computer only has to be on, awake, with SK Downloader open (it can stay in the tray).\n\nLong-press a computer to rename or remove it.", 13f, Color.GRAY).apply { setPadding(0, dp(18), 0, 0) })
         list.addView(bigButton("Close", Color.parseColor("#334155")) { finish() }.apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(18)
         })
@@ -117,43 +117,54 @@ class RemoteActivity : Activity() {
             main.post {
                 hideBusy()
                 val known = client.computers().map { it.id }.toSet()
-                val labels = found.map { "💻 ${it.name}  (${it.host})" + if (it.id in known) "  ✓ added" else "" } + "⌨ Type the address (e.g. Tailscale 100.x.x.x)"
+                val labels = found.map { "💻 ${it.name}  (${it.host})" + if (it.id in known) "  ✓ added" else "" } + "🌍 Enter the computer's SK ID (from anywhere)" + "⌨ Type the address (e.g. 192.168.1.5)"
                 dlg().setTitle(if (found.isEmpty()) "No computer found on this Wi-Fi" else "Computers found")
                     .setItems(labels.toTypedArray()) { _, i ->
                         if (i < found.size) {
                             val f = found[i]
                             val saved = client.computers().firstOrNull { it.id == f.id }
                             if (saved != null) open(saved, f.host) else askPassword { pw -> pair(f.host, f.port, pw, null) }
-                        } else ask("Computer address", "", false, hint = "192.168.1.5  or  100.64.1.2") { host ->
+                        } else if (i == found.size) askSkId { id ->
+                            val saved = client.computers().firstOrNull { RemoteClient.skId(it.id) == id }
+                            if (saved != null) open(saved) else askPassword { pw -> pair(null, RemoteClient.PORT, pw, null, id) }
+                        } else ask("Computer address", "", false, hint = "192.168.1.5") { host ->
                             if (host.isNotBlank()) askPassword { pw -> pair(host.trim(), RemoteClient.PORT, pw, null) }
                         }
                     }
                     .setNegativeButton("Cancel", null).show()
-                if (found.isEmpty()) toast("Make sure SK Downloader is open on the computer with the phone remote on, and both are on the same Wi-Fi")
+                if (found.isEmpty()) toast("Not on the same Wi-Fi? Use the computer's SK ID (shown in SK Downloader on the computer)")
             }
         }
     }
+
+    private fun askSkId(onOk: (String) -> Unit) =
+        ask("SK ID of the computer", "", false, hint = "123 456 789  (shown in SK Downloader on the computer)") { t ->
+            val id = t.filter { it.isDigit() }
+            if (id.length == 9) onOk(id) else if (t.isNotBlank()) toast("The SK ID has 9 digits")
+        }
 
     private fun askPassword(onOk: (String) -> Unit) =
         ask("Remote password of the computer", "", true, hint = "The password set in SK Downloader on the computer") { if (it.isNotEmpty()) onOk(it) }
 
     /** First connection to a computer: password + Allow on the computer (same code on both). */
-    private fun pair(host: String, port: Int, pw: String, expectPub: String?) {
-        showBusy("Connecting…")
+    private fun pair(host: String?, port: Int, pw: String, expectPub: String?, skId: String? = null) {
+        showBusy(if (host == null) "Connecting through the internet…" else "Connecting…")
         net.execute {
             try {
-                val (c, info) = client.connect(host, port, pw, expectPub) { code ->
+                val waiting: (String) -> Unit = { code ->
                     main.post {
                         showBusy("Code:  $code\n\nNow press “Yes / Allow” on the computer.\nCheck that the computer shows the same code.")
                     }
                 }
+                val (c, info) = if (host == null) client.connectRelay(skId!!, pw, expectPub, waiting)
+                    else client.connect(host, port, pw, expectPub, onWaiting = waiting)
                 client.remember(info)
                 main.post { hideBusy(); toast("✅ Paired with ${info.name}"); startViewer(c, info) }
             } catch (e: RemoteClient.RemoteError) {
                 main.post {
                     hideBusy()
                     if (e.code == "password") dlg().setTitle("Wrong password").setMessage("Try again?")
-                        .setPositiveButton("Try again") { _, _ -> askPassword { p -> pair(host, port, p, expectPub) } }
+                        .setPositiveButton("Try again") { _, _ -> askPassword { p -> pair(host, port, p, expectPub, skId) } }
                         .setNegativeButton("Cancel", null).show()
                     else error(e.message)
                 }
@@ -163,15 +174,18 @@ class RemoteActivity : Activity() {
         }
     }
 
-    /** A paired computer: tries its addresses (Wi-Fi first, then Tailscale). */
+    /** A paired computer: tries its Wi-Fi addresses first, then the internet (SK relay). */
     private fun open(c: RemoteClient.Computer, preferHost: String? = null) {
         showBusy("Connecting to ${c.name}…")
         net.execute {
-            val hosts = (listOfNotNull(preferHost) + c.addrs).distinct()
+            val local = RemoteClient.onLocalNetwork()
+            val hosts: List<String?> = (if (local || preferHost != null) (listOfNotNull(preferHost) + c.addrs.take(3)).distinct() else emptyList()) + listOf(null)
             var last: RemoteClient.RemoteError? = null
             for (h in hosts) {
                 try {
-                    val (conn, info) = client.connect(h, c.port, null, c.pub) { }
+                    if (h == null) main.post { showBusy("Connecting to ${c.name} through the internet…") }
+                    val (conn, info) = if (h == null) client.connectRelay(RemoteClient.skId(c.id), null, c.pub) { }
+                        else client.connect(h, c.port, null, c.pub, connectMs = 2500) { }
                     info.name = c.name.takeIf { it.isNotBlank() } ?: info.name
                     client.remember(info)
                     main.post { hideBusy(); startViewer(conn, info) }
@@ -180,7 +194,7 @@ class RemoteActivity : Activity() {
                     last = e
                     if (e.code == "key") break
                     if (e.code == "password") { // the computer removed this phone: pair again (same computer key)
-                        main.post { hideBusy(); toast("${c.name} needs pairing again"); askPassword { pw -> pair(h, c.port, pw, c.pub) } }
+                        main.post { hideBusy(); toast("${c.name} needs pairing again"); askPassword { pw -> pair(h, c.port, pw, c.pub, RemoteClient.skId(c.id)) } }
                         return@execute
                     }
                 } catch (e: Throwable) {
@@ -192,7 +206,7 @@ class RemoteActivity : Activity() {
                 dlg().setTitle("Could not connect").setMessage(last?.message ?: "No address")
                     .setPositiveButton("Try again") { _, _ -> open(c) }
                     .setNeutralButton("Type address") { _, _ ->
-                        ask("Computer address", "", false, hint = "192.168.1.5  or  100.64.1.2") { h -> if (h.isNotBlank()) open(c, h.trim()) }
+                        ask("Computer address", "", false, hint = "192.168.1.5") { h -> if (h.isNotBlank()) open(c, h.trim()) }
                     }
                     .setNegativeButton("Cancel", null).show()
             }
@@ -214,6 +228,7 @@ class RemoteActivity : Activity() {
 
     private fun startViewer(c: RemoteClient.Connection, info: RemoteClient.Computer) {
         conn = c; computer = info; viewing = true; monitor = 1
+        if (c.viaInternet) toast("🌍 Connected through the internet — encrypted end-to-end")
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         screen = ScreenView(this)
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }

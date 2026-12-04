@@ -271,16 +271,21 @@ class RemoteSection:
             self.info.config(text="Off. Turn it on, set a password, then open SK Downloader on your phone → 🖥 Remote.")
             return
         ips = self.remote.lan_addresses()
-        tail = [ip for ip in ips if ip.startswith("100.")]
-        text = (f"On. Computer name: {self.store.name}\n"
-                f"Address: {', '.join(ips) or 'not connected to a network'}\n"
-                "Phone on the same Wi-Fi finds it by itself.")
-        if self.firewall_ok() is False:
-            text += "\n⚠ Windows Firewall may block the phone: press “Fix Windows Firewall”."
-        if tail:
-            text += f"\nFrom anywhere (Tailscale): {', '.join(tail)}"
+        sid = self.remote.pretty_id(self.remote.sk_id(self.store.id))
+        rs = self.relay_state()
+        if rs == "online":
+            anywhere = "🌍 From anywhere (mobile data, other country): ready"
+        elif rs in ("starting", "off"):
+            anywhere = "🌍 From anywhere: connecting…"
         else:
-            text += "\nFrom outside (mobile data): install Tailscale on this computer and the phone."
+            anywhere = "🌍 From anywhere: not connected yet (no internet?) — retrying"
+        text = (f"On. Computer name: {self.store.name}\n"
+                f"SK ID: {sid}   (phone: Remote → ➕ → SK ID)\n"
+                f"{anywhere}\n"
+                f"Same Wi-Fi: {', '.join(ips) or 'not connected to a network'} — the phone finds it by itself.")
+        if self.firewall_ok() is False:
+            text += "\n⚠ Windows Firewall may block the phone on Wi-Fi: press “Fix Windows Firewall”."
+        self._shown_relay = rs
         self.info.config(text=text)
 
     # ---- password & phones
@@ -387,7 +392,15 @@ class RemoteSection:
         self.ticks = getattr(self, "ticks", 0) + 1
         if self.ticks % 10 == 0 and self.server and not self.server.sessions:
             self.status.config(text=self.contact_text())
+        if self.ticks % 10 == 5 and self.store.enabled and self.relay_state() != getattr(self, "_shown_relay", None):
+            self.show_info()
         self.root.after(200, self.poll)
+
+    def relay_state(self):
+        try:
+            return self.server.relay.state if self.server and self.server.relay else "off"
+        except Exception:  # noqa: BLE001
+            return "off"
 
     # ---- firewall + "did the phone reach me?" (most "computer did not answer" problems)
     def firewall_ok(self):
