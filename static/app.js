@@ -17,7 +17,7 @@ function syncOptions() {
   document.getElementById("opt-quality").classList.toggle("hidden", !video);
   document.getElementById("opt-container").classList.toggle("hidden", !video);
   document.getElementById("opt-afmt").classList.toggle("hidden", !audio);
-  const lossless = ["wav", "flac", "original"].includes(form.afmt.value);
+  const lossless = ["wav", "flac", "alac", "original"].includes(form.afmt.value);
   document.getElementById("opt-abr").classList.toggle("hidden", !audio || lossless);
 }
 form.addEventListener("change", syncOptions);

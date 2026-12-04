@@ -58,11 +58,11 @@ QUALITY_FORMATS = {
 
 # What to download: video only, audio only, or both (video file + separate audio file).
 MODES = {"video", "audio", "both"}
-VIDEO_CONTAINERS = {"mp4", "mkv", "webm", "mov"}
+VIDEO_CONTAINERS = {"mp4", "mkv", "webm", "mov", "avi", "flv"}
 # Audio formats -> yt-dlp/ffmpeg codec name. "original" keeps the source audio (no re-encode).
 AUDIO_FORMATS = {
-    "mp3": "mp3", "m4a": "m4a", "opus": "opus",
-    "ogg": "vorbis", "wav": "wav", "flac": "flac", "original": "best",
+    "mp3": "mp3", "m4a": "m4a", "aac": "aac", "opus": "opus",
+    "ogg": "vorbis", "wav": "wav", "flac": "flac", "alac": "alac", "original": "best",
 }
 AUDIO_BITRATES = {"320", "256", "192", "128", "96", "64"}
 
@@ -746,7 +746,9 @@ def run_download(job_id: str, url: str, mode: str, quality: str,
     work = DOWNLOAD_DIR / ".tmp" / job_id
     work.mkdir(parents=True, exist_ok=True)
 
-    video_opts = dict(base, format=QUALITY_FORMATS[quality], merge_output_format=container,
+    # avi / flv cannot hold every codec: join into mkv first, then convert
+    video_opts = dict(base, format=QUALITY_FORMATS[quality],
+                      merge_output_format="mkv" if container in ("avi", "flv") else container,
                       outtmpl=str(work / (name + ".%(ext)s")))
     if container in ("mp4", "mov"):
         video_opts["format_sort"] = ["vcodec:h264", "acodec:aac"]  # codecs these players like
@@ -761,6 +763,8 @@ def run_download(job_id: str, url: str, mode: str, quality: str,
                       postprocessors=[{"key": "FFmpegExtractAudio",
                                        "preferredcodec": AUDIO_FORMATS[afmt],
                                        "preferredquality": abr}])
+    if afmt == "alac":  # yt-dlp drops its own "-acodec alac" and writes AAC; ask ffmpeg for ALAC
+        audio_opts["postprocessor_args"] = {"extractaudio": ["-acodec", "alac"]}
 
     passes = {"video": [video_opts], "audio": [audio_opts], "both": [video_opts, audio_opts]}[mode]
     try:

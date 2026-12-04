@@ -100,6 +100,12 @@ class YtdlPlugin : Plugin() {
 
     // ---------- secure browser ----------
     @PluginMethod
+    fun openPrivacy(call: PluginCall) {
+        activity.startActivity(Intent(activity, PrivacyActivity::class.java))
+        call.resolve()
+    }
+
+    @PluginMethod
     fun openBrowser(call: PluginCall) {
         val intent = Intent(context, BrowserActivity::class.java)
             .putExtra("url", call.getString("url"))

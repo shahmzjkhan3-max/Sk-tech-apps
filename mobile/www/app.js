@@ -42,7 +42,7 @@ function syncOptions() {
   const m = mode();
   $("#q-box").hidden = $("#c-box").hidden = m === "audio";
   $("#a-box").hidden = m === "video";
-  $("#b-box").hidden = m === "video" || ["wav", "flac", "best"].includes($("#afmt").value);
+  $("#b-box").hidden = m === "video" || ["wav", "flac", "alac", "best"].includes($("#afmt").value);
   $("#s-box").hidden = m === "audio";
   $("#lang-note").hidden = !$("#alang").value && !$("#subs").value;
 }
@@ -55,8 +55,10 @@ function videoArgs() {
   const args = [];
   if (lang === "all") { f = `${v}+mergeall[vcodec=none]/${f}`; args.push("--audio-multistreams"); }
   else if (lang) f = `${v}+ba[language^=${lang}]/${f}`;
-  args.push("-f", f, "--merge-output-format", c);
-  if (c === "mp4") args.push("-S", "vcodec:h264,acodec:m4a"); // plays on every phone
+  // mp4 / mkv / webm / mov: joined directly; avi / flv: joined into mkv, then converted
+  if (["mp4", "mkv", "webm", "mov"].includes(c)) args.push("-f", f, "--merge-output-format", c);
+  else args.push("-f", f, "--merge-output-format", "mkv", "--recode-video", c);
+  if (c === "mp4" || c === "mov") args.push("-S", "vcodec:h264,acodec:m4a"); // plays on every phone
   const subs = $("#subs").value;
   if (subs === "all") args.push("--write-subs", "--sub-langs", "all,-live_chat", "--embed-subs");
   else if (subs) args.push("--write-subs", "--write-auto-subs", "--sub-langs", subs.split(",").map((l) => `${l}.*,${l}`).join(","), "--embed-subs");
@@ -66,7 +68,8 @@ function audioArgs() {
   const a = $("#afmt").value, lang = $("#alang").value;
   const f = lang && lang !== "all" ? `ba[language^=${lang}]/ba/b` : "ba/b";
   const args = ["-f", f, "-x", "--audio-format", a];
-  if (!["wav", "flac", "best"].includes(a)) args.push("--audio-quality", $("#abr").value + "K");
+  if (!["wav", "flac", "alac", "best"].includes(a)) args.push("--audio-quality", $("#abr").value + "K");
+  if (a === "alac") args.push("--postprocessor-args", "ExtractAudio:-acodec alac"); // yt-dlp would otherwise write AAC
   return args;
 }
 
@@ -341,6 +344,10 @@ $("#t-browser").onclick = async () => {
     window.scrollTo({ top: 0, behavior: "smooth" });
     toast("Link ready — choose Video or Audio and tap ⬇ Download.");
   }
+};
+$("#t-guard").onclick = async () => {
+  if (!native) return toast("Install the SK Downloader app for Privacy Guard.");
+  await Ytdl.openPrivacy().catch((e) => toast(String(e.message || e)));
 };
 $("#t-remote").onclick = async () => {
   if (!native) return toast("Install the SK Downloader app to use the remote.");

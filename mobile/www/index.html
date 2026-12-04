@@ -32,6 +32,7 @@
     <button class="tool" id="t-editor"><span>✂</span>Editor</button>
     <button class="tool" id="t-remote"><span>🖥</span>Remote</button>
     <button class="tool" id="t-finder"><span>🔎</span>Finder</button>
+    <button class="tool" id="t-guard"><span>🛡</span>Guard</button>
   </section>
 
   <section class="card">
@@ -52,11 +53,11 @@
           <option value="1080">1080p</option><option value="720" selected>720p</option><option value="480">480p</option><option value="360">360p (small)</option>
         </select></label>
       <label id="c-box">Video format
-        <select id="container"><option value="mp4">MP4</option><option value="mkv">MKV</option><option value="webm">WEBM</option></select></label>
+        <select id="container"><option value="mp4">MP4 (plays everywhere)</option><option value="mkv">MKV</option><option value="webm">WEBM</option><option value="mov">MOV (iPhone / Mac)</option><option value="avi">AVI (old players, TVs)</option><option value="flv">FLV</option></select></label>
       <label id="a-box" hidden>Audio format
-        <select id="afmt"><option value="mp3">MP3</option><option value="m4a">M4A</option><option value="opus">OPUS</option><option value="wav">WAV</option><option value="flac">FLAC</option><option value="best">Original</option></select></label>
+        <select id="afmt"><option value="mp3">MP3 (plays everywhere)</option><option value="m4a">M4A (AAC, iPhone)</option><option value="aac">AAC</option><option value="opus">OPUS (small, high quality)</option><option value="vorbis">OGG (Vorbis)</option><option value="wav">WAV (uncompressed)</option><option value="flac">FLAC (lossless)</option><option value="alac">ALAC (lossless, Apple)</option><option value="best">Original (no conversion)</option></select></label>
       <label id="b-box" hidden>Audio quality
-        <select id="abr"><option value="320">320 kbps</option><option value="192" selected>192 kbps</option><option value="128">128 kbps</option></select></label>
+        <select id="abr"><option value="320">320 kbps (best)</option><option value="256">256 kbps</option><option value="192" selected>192 kbps</option><option value="128">128 kbps</option><option value="96">96 kbps</option><option value="64">64 kbps (smallest)</option></select></label>
       <label id="l-box">Audio language
         <select id="alang"><option value="">Video's own (default)</option><option value="all">🌐 All languages it has</option><option value="en">English</option><option value="ur">Urdu</option><option value="hi">Hindi</option><option value="ar">Arabic</option><option value="pa">Punjabi</option><option value="bn">Bengali</option><option value="fa">Persian</option><option value="tr">Turkish</option><option value="es">Spanish</option><option value="fr">French</option><option value="de">German</option><option value="ru">Russian</option><option value="id">Indonesian</option><option value="zh">Chinese</option><option value="ja">Japanese</option><option value="ko">Korean</option></select></label>
       <label id="s-box">Captions
