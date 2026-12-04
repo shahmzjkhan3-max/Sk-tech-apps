@@ -899,10 +899,10 @@ class BrowserActivity : Activity() {
         }
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(top, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(this@BrowserActivity.top, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(progress, LinearLayout.LayoutParams(MATCH_PARENT, dp(3)))
             addView(holder, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-            addView(bottom, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(this@BrowserActivity.bottom, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         // keep the bars clear of the status / navigation bar and keyboard
         root.setOnApplyWindowInsetsListener { v, insets ->
