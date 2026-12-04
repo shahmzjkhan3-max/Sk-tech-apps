@@ -258,7 +258,7 @@ class RemoteClient(private val ctx: Context) {
         } catch (e: Exception) {
             try { sock.close() } catch (x: Exception) { }
             throw RemoteError(when (e) {
-                is java.net.SocketTimeoutException -> "The computer did not answer."
+                is java.net.SocketTimeoutException -> "The computer did not answer.\n\n• Phone and computer must be on the same Wi-Fi (not mobile data) — or use Tailscale.\n• Windows Firewall may be blocking it: install the latest SK Downloader on the computer again (it allows the remote), or click Allow when Windows asks."
                 is java.net.ConnectException, is java.net.NoRouteToHostException -> "Cannot reach the computer. Is SK Downloader open there with the phone remote on, and on the same Wi-Fi (or Tailscale)?"
                 else -> "Connection failed: ${e.message ?: e.javaClass.simpleName}"
             })

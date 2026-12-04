@@ -32,4 +32,12 @@ Name: "{group}\SK Downloader"; Filename: "{app}\SK Downloader.exe"
 Name: "{autodesktop}\SK Downloader"; Filename: "{app}\SK Downloader.exe"; Tasks: desktopicon
 
 [Run]
+; Phone remote: let the phone reach this computer (encrypted, password + Allow still required).
+; First remove old rules for the program (a dismissed Windows popup leaves "Block" rules behind).
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\SK Downloader.exe"""; Flags: runhidden; Check: IsAdminInstallMode
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""SK Downloader phone remote"" dir=in action=allow program=""{app}\SK Downloader.exe"" protocol=TCP localport=47390 profile=any"; Flags: runhidden; Check: IsAdminInstallMode
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""SK Downloader phone finder"" dir=in action=allow program=""{app}\SK Downloader.exe"" protocol=UDP localport=47391 profile=any"; Flags: runhidden; Check: IsAdminInstallMode
 Filename: "{app}\SK Downloader.exe"; Description: "Start SK Downloader now"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\SK Downloader.exe"""; Flags: runhidden; RunOnceId: "RemoveFirewallRules"
