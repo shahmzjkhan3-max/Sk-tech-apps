@@ -150,9 +150,16 @@ object Finder {
         return out
     }
 
-    fun searchCommons(q: String, rows: Int): List<JSONObject> {
+    /** At least half of the searched words must be in the name (Commons also matches text inside PDFs). */
+    private fun titleMatches(q: String, title: String): Boolean {
+        val words = Regex("\\w+").findAll(q.lowercase()).map { it.value }.filter { it.length > 2 }.toList()
+        val t = title.lowercase()
+        return words.isEmpty() || words.count { it in t } * 2 >= words.size
+    }
+
+    fun searchCommons(q: String, rows: Int, mediaOnly: Boolean = false): List<JSONObject> {
         val data = getJson("https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6" +
-            "&gsrsearch=${enc(q)}&gsrlimit=$rows&prop=imageinfo&iiprop=${enc("url|size|mime")}")
+            "&gsrsearch=${enc(q)}&gsrlimit=${rows * 2}&prop=imageinfo&iiprop=${enc("url|size|mime")}")
         val pages = data.optJSONObject("query")?.optJSONObject("pages") ?: return emptyList()
         val list = pages.keys().asSequence().map { pages.getJSONObject(it) }.sortedBy { it.optInt("index") }
         val out = mutableListOf<JSONObject>()
@@ -163,13 +170,14 @@ object Finder {
             val mime = info.optString("mime")
             val kind = when { mime.startsWith("video") -> "video"; mime.startsWith("audio") -> "audio"; mime.startsWith("image") -> "image"; else -> "data" }
             val title = p.optString("title").removePrefix("File:")
+            if (!titleMatches(q, title) || (mediaOnly && kind != "video" && kind != "audio")) continue
             val size = info.optDouble("size", 0.0)
             out.add(JSONObject().put("source", "Wikimedia Commons").put("src", "commons").put("id", url).put("title", title.take(200))
                 .put("kind", kind).put("icon", icons[kind] ?: "📄").put("year", "").put("by", "").put("size", human(size)).put("bytes", size)
                 .put("popular", 0).put("page", "https://commons.wikimedia.org/wiki/" + enc(p.optString("title")))
                 .put("url", url).put("files", false).put("engine", false))
         }
-        return out
+        return out.take(rows)
     }
 
     private val searchPool = Executors.newFixedThreadPool(3)
@@ -192,7 +200,7 @@ object Finder {
             src == "all" -> {
                 if (q.isNotEmpty()) jobs["YouTube"] = { searchYoutube(q, 20, newest) }
                 jobs["Internet Archive"] = { searchArchive(q, if (movie) "movies" else null, 25, newest) }
-                if (q.isNotEmpty() && !movie) jobs["Wikimedia Commons"] = { searchCommons(q, 15) }
+                if (q.isNotEmpty() && !movie) jobs["Wikimedia Commons"] = { searchCommons(q, 15, mediaOnly = true) }
             }
             src == "youtube" -> jobs["YouTube"] = { searchYoutube(q.ifEmpty { all }, 40, newest) }
             src in archiveTypes -> jobs["Internet Archive"] = { searchArchive(q, archiveTypes[src], 40, newest) }

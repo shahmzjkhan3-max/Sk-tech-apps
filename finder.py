@@ -157,9 +157,16 @@ def search_archive(q: str, mediatype: str | None, rows: int = 30, newest: bool =
     return out
 
 
-def search_commons(q: str, rows: int = 30) -> list[dict]:
+def title_matches(q: str, title: str) -> bool:
+    """At least half of the searched words must be in the name (Commons also matches text inside PDFs)."""
+    words = [w for w in re.findall(r"\w+", q.lower()) if len(w) > 2]
+    t = title.lower()
+    return not words or sum(w in t for w in words) * 2 >= len(words)
+
+
+def search_commons(q: str, rows: int = 30, media_only: bool = False) -> list[dict]:
     params = {"action": "query", "format": "json", "generator": "search", "gsrnamespace": "6",
-              "gsrsearch": q, "gsrlimit": str(rows), "prop": "imageinfo", "iiprop": "url|size|mime"}
+              "gsrsearch": q, "gsrlimit": str(rows * 2), "prop": "imageinfo", "iiprop": "url|size|mime"}
     data = _json("https://commons.wikimedia.org/w/api.php?" + urllib.parse.urlencode(params))
     pages = sorted(data.get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 0))
     out = []
@@ -171,6 +178,8 @@ def search_commons(q: str, rows: int = 30) -> list[dict]:
         mime = info.get("mime", "")
         kind = "video" if mime.startswith("video") else "audio" if mime.startswith("audio") else "image" if mime.startswith("image") else "data"
         title = p.get("title", "").removeprefix("File:")
+        if not title_matches(q, title) or (media_only and kind not in ("video", "audio")):
+            continue
         out.append({
             "source": "Wikimedia Commons", "src": "commons", "id": url, "title": title[:200], "kind": kind,
             "icon": KIND_ICON.get(kind, "📄"), "year": "", "by": "", "size": human(info.get("size")),
@@ -178,7 +187,7 @@ def search_commons(q: str, rows: int = 30) -> list[dict]:
             "page": "https://commons.wikimedia.org/wiki/" + urllib.parse.quote(p.get("title", "")),
             "url": url, "files": False, "engine": False,
         })
-    return out
+    return out[:rows]
 
 
 def search(q: str, src: str) -> tuple[list[dict], list[str]]:
@@ -194,7 +203,7 @@ def search(q: str, src: str) -> tuple[list[dict], list[str]]:
             jobs["YouTube"] = lambda: search_youtube(q, 20, newest)
         jobs["Internet Archive"] = lambda: search_archive(q, "movies" if movie else None, 25, newest)
         if q and not movie:
-            jobs["Wikimedia Commons"] = lambda: search_commons(q, 15)
+            jobs["Wikimedia Commons"] = lambda: search_commons(q, 15, media_only=True)
     elif src == "youtube":
         jobs = {"YouTube": lambda: search_youtube(q or full, 40, newest)}
     elif src in _ARCHIVE_TYPES:
