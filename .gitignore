@@ -10,3 +10,5 @@ dist/
 dist-installer/
 *.spec
 mobile/www/capacitor.js
+blocklist.txt
+mobile/ytdl-plugin/android/src/main/assets/blocklist.txt

@@ -52,6 +52,36 @@ BLOCKED = {
     "clickadu.com", "hilltopads.net",
 }
 
+def _load_blocklist() -> set:
+    """The big ad / tracker / malware list (≈80 000 sites), packed next to the program when it is built."""
+    for base in (Path(getattr(sys, "_MEIPASS", "")), Path(__file__).resolve().parent, Path(__file__).resolve().parent.parent):
+        f = base / "blocklist.txt"
+        if f.is_file():
+            try:
+                return {ln.strip() for ln in f.read_text("utf-8", "ignore").splitlines() if ln.strip() and not ln.startswith("#")}
+            except OSError:
+                pass
+    return set()
+
+
+BIG_BLOCKED = _load_blocklist()
+
+# Runs in the page itself, before its scripts: hides ad boxes, stops ad pop-ups, skips YouTube ads.
+AD_JS = r"""(function(){try{
+if(window.__skAds)return;window.__skAds=1;
+var css='ins.adsbygoogle,.adsbygoogle,[id^="google_ads_iframe"],[id^="div-gpt-ad"],[data-ad-slot],[data-ad-unit],[data-google-query-id],iframe[src*="doubleclick.net"],iframe[src*="googlesyndication"],iframe[id^="google_ads"],.ad-banner,.ad_banner,.adBanner,.ad-container,.ad-wrapper,.ad-slot,.adslot,.sponsored-ad,[id^="taboola-"],.trc_related_container,.OUTBRAIN,[data-widget-id^="outbrain"],.mgbox,ytd-ad-slot-renderer,ytd-display-ad-renderer,ytd-in-feed-ad-layout-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytd-banner-promo-renderer,ytd-statement-banner-renderer,ytd-companion-slot-renderer,ytd-player-legacy-desktop-watch-ads-renderer,#player-ads,#masthead-ad,.ytp-ad-overlay-container,.ytp-ad-image-overlay,ytm-promoted-sparkles-web-renderer,ytm-companion-ad-renderer,ad-slot-renderer{display:none!important}';
+function addCss(){var s=document.createElement('style');s.textContent=css;(document.head||document.documentElement).appendChild(s);}
+if(document.documentElement)addCss();else document.addEventListener('DOMContentLoaded',addCss);
+var g=0;['click','touchend','keydown','pointerup'].forEach(function(e){addEventListener(e,function(){g=Date.now();},true);});
+var o=window.open;window.open=function(){if(Date.now()-g>1500)return null;return o.apply(this,arguments);};
+if(/(^|\.)youtube\.com$/.test(location.hostname)){var m=false;setInterval(function(){try{
+var p=document.querySelector('.ad-showing');var v=p&&p.querySelector('video');
+if(v){if(!v.muted){v.muted=true;m=true;}if(isFinite(v.duration)&&v.duration>0&&v.currentTime<v.duration-0.1)v.currentTime=v.duration;}
+else if(m){m=false;var w=document.querySelector('video');if(w)w.muted=false;}
+var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button,.ytp-ad-skip-button-container button');if(b)b.click();
+}catch(e){}},300);}
+}catch(e){}})();"""
+
 # Runs in a private script world (pages cannot see or fake it): reports a typed login when a form is sent.
 LOGIN_JS = r"""(function(){try{
   if(window.top!==window||location.protocol!=='https:')return;
@@ -198,9 +228,11 @@ class Blocker(QWebEngineUrlRequestInterceptor):
     def interceptRequest(self, info):  # noqa: N802 (Qt name)
         if not self.store.settings.get("adblock", True):
             return
+        info.setHttpHeader(b"Sec-GPC", b"1")  # "do not sell / share my data"
+        info.setHttpHeader(b"DNT", b"1")
         host = info.requestUrl().host().lower()
         while host:
-            if host in BLOCKED:
+            if host in BLOCKED or host in BIG_BLOCKED:
                 info.block(True)
                 self.count += 1
                 return
@@ -301,6 +333,16 @@ class Browser(QMainWindow):
         script.setWorldId(QWebEngineScript.ScriptWorldId.ApplicationWorld)
         script.setRunsOnSubFrames(False)
         self.profile.scripts().insert(script)
+        self.ad_scripts = []
+        for prof in (self.profile, self.incognito_profile):
+            ads = QWebEngineScript()
+            ads.setName("sk-ads")
+            ads.setSourceCode(AD_JS)
+            ads.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+            ads.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+            ads.setRunsOnSubFrames(True)
+            self.ad_scripts.append((prof, ads))
+        self.sync_ad_scripts()
 
         self.tabs = QTabWidget()
         self.tabs.setTabsClosable(True)
@@ -547,6 +589,16 @@ class Browser(QMainWindow):
               QProgressBar { border:0; } QProgressBar::chunk { background:#0284c7; }""")
         self.sync()
 
+    def sync_ad_scripts(self):
+        on = self.store.settings.get("adblock", True)
+        for prof, sc in self.ad_scripts:
+            have = bool(prof.scripts().find("sk-ads"))
+            if on and not have:
+                prof.scripts().insert(sc)
+            elif not on and have:
+                for old in prof.scripts().find("sk-ads"):
+                    prof.scripts().remove(old)
+
     def apply_settings(self, prof):
         st = prof.settings()
         A = QWebEngineSettings.WebAttribute
@@ -581,6 +633,7 @@ class Browser(QMainWindow):
                     after()
             a.toggled.connect(flip)
             m.addAction(a)
+            return a
 
         def resettings():
             for prof in (self.profile, self.incognito_profile):
@@ -589,7 +642,9 @@ class Browser(QMainWindow):
                 self.tab().reload()
 
         toggle("🌙 Dark websites", "darkweb", resettings)
-        toggle("🛡 Block ads and trackers", "adblock", lambda: self.tab() and self.tab().reload())
+        ab = toggle("🛡 Block ads, pop-ups and trackers", "adblock",
+                    lambda: (self.sync_ad_scripts(), self.tab() and self.tab().reload()))
+        m.aboutToShow.connect(lambda: ab.setText(f"🛡 Block ads, pop-ups and trackers ({self.blocker.count} blocked so far)"))
         toggle("🔑 Offer to save passwords", "passwords")
         toggle("⚙ JavaScript (turn off only if a site misbehaves)", "javascript", resettings)
         toggle("↺ Reopen my tabs next time", "restore")
@@ -1013,7 +1068,7 @@ def run_selftest(app, win):
 
     page = (b"<html><head><title>SK test</title></head><body><form id=f onsubmit='return false'>"
             b"<input id=u type=text value='me@example.com'><input id=p type=password value='s3cret'>"
-            b"<button id=b>Login</button></form><script src='https://doubleclick.net/x.js'></script></body></html>")
+            b"<button id=b>Login</button></form><script src='https://doubleclick.net/x.js'></script><script src='https://ads.yahoo.com/x.js'></script></body></html>")
 
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802
@@ -1045,12 +1100,13 @@ def run_selftest(app, win):
 
         def check():
             result["blocked"] = win.blocker.count
+            result["biglist"] = len(BIG_BLOCKED)
             out = Path(os.environ.get("SK_SELFTEST_OUT", DATA / "selftest.json"))
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(result), encoding="utf-8")
             print("BROWSER SELFTEST", json.dumps(result), flush=True)
             good = (result["loaded"] and result["title"] == "SK test" and "QtWebEngine" not in result["ua"]
-                    and result["login"] == ["127.0.0.1", "me@example.com", "s3cret"] and result["blocked"] >= 1)
+                    and result["login"] == ["127.0.0.1", "me@example.com", "s3cret"] and result["blocked"] >= (2 if BIG_BLOCKED else 1))
             app.exit(0 if good else 1)
         QTimer.singleShot(1500, check)
     t.loadFinished.connect(done)

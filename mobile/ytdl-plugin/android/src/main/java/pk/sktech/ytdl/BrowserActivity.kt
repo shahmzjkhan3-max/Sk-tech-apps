@@ -113,6 +113,7 @@ class BrowserActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Tabs.host = this
+        loadBlocklist(applicationContext)
         buildUi()
         if (!Tabs.started) {
             Tabs.started = true
@@ -172,7 +173,7 @@ class BrowserActivity : Activity() {
             "🧹 Clear cookies & history every time the app closes",
             "🧅 Hide my IP with Tor (needs the free Orbot app)",
             "🛡 Block WebRTC IP leak",
-            "🚫 Block ads & trackers",
+            "🚫 Block ads, pop-ups & trackers (${Tabs.blocked} blocked so far)",
             "⚙ JavaScript (turn off only if a site misbehaves)",
             "🔑 Offer to save passwords",
             "🖥 Desktop site for new tabs",
@@ -425,6 +426,7 @@ class BrowserActivity : Activity() {
     private fun destroyTab(t: Tab) {
         (t.web.parent as? ViewGroup)?.removeView(t.web)
         Tabs.rtc.remove(t.web)
+        Tabs.ads.remove(t.web)
         Tabs.fileUrl.remove(t.web)
         t.web.destroy()
     }
@@ -496,6 +498,11 @@ class BrowserActivity : Activity() {
         if (setting("webrtc") && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             Tabs.rtc[w] = WebViewCompat.addDocumentStartJavaScript(w, NO_WEBRTC, setOf("*"))
         }
+        // ad boxes hidden, ad pop-ups stopped, YouTube ads skipped (before any page script runs)
+        Tabs.ads.remove(w)?.remove()
+        if (prefs.getBoolean("adblock", true) && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            Tabs.ads[w] = WebViewCompat.addDocumentStartJavaScript(w, AD_JS, setOf("*"))
+        }
     }
 
     /** Google refuses sign-in from in-app browsers ("This browser or app may not be secure"). It spots
@@ -552,7 +559,7 @@ class BrowserActivity : Activity() {
 
             override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
                 val host = req.url.host?.lowercase() ?: return null
-                if (prefs.getBoolean("adblock", true) && isBlocked(host)) return EMPTY()
+                if (prefs.getBoolean("adblock", true) && isBlocked(host)) { Tabs.blocked++; return EMPTY() }
                 return null
             }
 
@@ -601,6 +608,11 @@ class BrowserActivity : Activity() {
                     fun take(u: String?): Boolean {
                         if (done || u.isNullOrBlank() || u == "about:blank") return false
                         done = true
+                        if (prefs.getBoolean("adblock", true) && isBlocked(Uri.parse(u).host?.lowercase() ?: "")) {
+                            Tabs.blocked++
+                            main.post { temp.stopLoading(); temp.destroy(); toast("🚫 Ad pop-up blocked") }
+                            return true
+                        }
                         main.post { temp.stopLoading(); temp.destroy(); askOpen(u, from) }
                         return true
                     }
@@ -1101,6 +1113,8 @@ class BrowserActivity : Activity() {
         var warnedIncognito = false
         var host: BrowserActivity? = null
         val rtc = HashMap<WebView, ScriptHandler>()
+        val ads = HashMap<WebView, ScriptHandler>()
+        @Volatile var blocked = 0
         val fileUrl = HashMap<WebView, String>()
     }
 
@@ -1189,10 +1203,44 @@ class BrowserActivity : Activity() {
             "clickadu.com", "hilltopads.net",
         )
 
+        /** The big ad / tracker / malware list (≈80 000 sites, packed into the app when it is built). */
+        @Volatile private var big: Set<String> = emptySet()
+        @Volatile private var bigLoading = false
+
+        fun loadBlocklist(ctx: android.content.Context) {
+            if (bigLoading) return
+            bigLoading = true
+            Thread {
+                try {
+                    val set = HashSet<String>(100_000)
+                    ctx.assets.open("blocklist.txt").bufferedReader().useLines { lines ->
+                        lines.forEach { l -> val d = l.trim(); if (d.isNotEmpty() && !d.startsWith("#")) set.add(d) }
+                    }
+                    big = set
+                } catch (e: Exception) { /* not packed: the small built-in list still works */ }
+            }.start()
+        }
+
+        private const val AD_JS = """(function(){try{
+if(window.__skAds)return;window.__skAds=1;
+var css='ins.adsbygoogle,.adsbygoogle,[id^="google_ads_iframe"],[id^="div-gpt-ad"],[data-ad-slot],[data-ad-unit],[data-google-query-id],iframe[src*="doubleclick.net"],iframe[src*="googlesyndication"],iframe[id^="google_ads"],.ad-banner,.ad_banner,.adBanner,.ad-container,.ad-wrapper,.ad-slot,.adslot,.sponsored-ad,[id^="taboola-"],.trc_related_container,.OUTBRAIN,[data-widget-id^="outbrain"],.mgbox,ytd-ad-slot-renderer,ytd-display-ad-renderer,ytd-in-feed-ad-layout-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytd-banner-promo-renderer,ytd-statement-banner-renderer,ytd-companion-slot-renderer,ytd-player-legacy-desktop-watch-ads-renderer,#player-ads,#masthead-ad,.ytp-ad-overlay-container,.ytp-ad-image-overlay,ytm-promoted-sparkles-web-renderer,ytm-companion-ad-renderer,ad-slot-renderer{display:none!important}';
+function addCss(){var s=document.createElement('style');s.textContent=css;(document.head||document.documentElement).appendChild(s);}
+if(document.documentElement)addCss();else document.addEventListener('DOMContentLoaded',addCss);
+var g=0;['click','touchend','keydown','pointerup'].forEach(function(e){addEventListener(e,function(){g=Date.now();},true);});
+var o=window.open;window.open=function(){if(Date.now()-g>1500)return null;return o.apply(this,arguments);};
+if(/(^|\.)youtube\.com$/.test(location.hostname)){var m=false;setInterval(function(){try{
+var p=document.querySelector('.ad-showing');var v=p&&p.querySelector('video');
+if(v){if(!v.muted){v.muted=true;m=true;}if(isFinite(v.duration)&&v.duration>0&&v.currentTime<v.duration-0.1)v.currentTime=v.duration;}
+else if(m){m=false;var w=document.querySelector('video');if(w)w.muted=false;}
+var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button,.ytp-ad-skip-button-container button');if(b)b.click();
+}catch(e){}},300);}
+}catch(e){}})();"""
+
         fun isBlocked(host: String): Boolean {
             var h = host
+            val list = big
             while (true) {
-                if (h in BLOCKED) return true
+                if (h in BLOCKED || h in list) return true
                 val dot = h.indexOf('.')
                 if (dot < 0) return false
                 h = h.substring(dot + 1)
