@@ -81,6 +81,8 @@ class BrowserActivity : Activity() {
     class Tab(val web: WebView, val incognito: Boolean, var desktop: Boolean) {
         var loaded = false
         var pending: String? = null
+        var googleContinue: String? = null
+        var googleTries = 0 // Google sign-in refused: 1 = retried with another browser name
         val url: String?
             get() = if (!loaded) pending?.takeIf { it.isNotBlank() }
             else web.url?.takeIf { it.startsWith("http") && !it.startsWith(HOME) }
@@ -515,6 +517,29 @@ class BrowserActivity : Activity() {
         } catch (e: Throwable) { }
     }
 
+    /** Google often refuses sign-in inside an app's own browser ("This browser or app may not be
+     *  secure"). First try again presenting as Firefox; if Google still refuses, offer Chrome. */
+    private fun checkGoogleRefused(view: WebView) {
+        view.evaluateJavascript("(function(){var t=document.body?document.body.innerText:'';return /may not be secure|rejected/i.test(t+' '+location.pathname)})()") { r ->
+            if (r != "true") return@evaluateJavascript
+            val t = tabOf(view) ?: return@evaluateJavascript
+            if (t.googleTries == 0 && !t.desktop) {
+                t.googleTries = 1
+                view.settings.userAgentString = FIREFOX_UA
+                toast("Google refused — trying again…")
+                view.loadUrl("https://accounts.google.com/ServiceLogin?continue=" + Uri.encode(t.googleContinue ?: "https://www.google.com/"))
+            } else if (t.googleTries < 2) { // show it once per tab
+                t.googleTries = 2
+                dlg().setTitle("Google sign-in blocked")
+                    .setMessage("Google does not allow signing in from browsers built into apps. Sign in with Chrome instead.\n\nFor downloading, sign-in is usually not needed.")
+                    .setPositiveButton("Open in Chrome") { _, _ ->
+                        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(t.googleContinue ?: "https://accounts.google.com/"))) } catch (e: Exception) { toast("No other browser found") }
+                    }
+                    .setNegativeButton("Close", null).show()
+            }
+        }
+    }
+
     private fun tabOf(view: WebView) = Tabs.list.firstOrNull { it.web == view }
 
     private fun attachClients(t: Tab) {
@@ -533,6 +558,9 @@ class BrowserActivity : Activity() {
 
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 Tabs.fileUrl.remove(view)
+                Uri.parse(url ?: "").let { u ->
+                    if (u.host == "accounts.google.com") u.getQueryParameter("continue")?.let { c -> tabOf(view)?.googleContinue = c }
+                }
                 if (view != web) return
                 showUrl(url)
                 // older WebView without document-start scripts: best effort
@@ -542,6 +570,7 @@ class BrowserActivity : Activity() {
             override fun onPageFinished(view: WebView, url: String?) {
                 remember(view, url)
                 if (view == web) showUrl(url)
+                if (Uri.parse(url ?: "").host == "accounts.google.com") checkGoogleRefused(view)
             }
 
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
@@ -1086,6 +1115,7 @@ class BrowserActivity : Activity() {
         private val DEFAULT_ON = setOf("webrtc", "adblock", "javascript", "passwords")
         private val THEMES = arrayOf("Same as phone", "Light", "Dark")
         private val VOICE_LANGS = listOf("اردو (Urdu)" to "ur-PK", "English" to "en-US", "हिन्दी (Hindi)" to "hi-IN", "Phone default" to "")
+        private const val FIREFOX_UA = "Mozilla/5.0 (Android 12; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0"
         private const val DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         private fun EMPTY() = WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
 

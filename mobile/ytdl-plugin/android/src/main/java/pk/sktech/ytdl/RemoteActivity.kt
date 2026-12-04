@@ -77,7 +77,6 @@ class RemoteActivity : Activity() {
     private fun showList() {
         viewing = false
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        showSystemBars()
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(16)) }
         list.addView(text("🖥 Remote — my computers", 22f, bold = true))
         list.addView(text("Tap a computer to see and control its screen. Everything is encrypted end-to-end.", 14f, Color.LTGRAY).apply { setPadding(0, dp(4), 0, dp(12)) })
@@ -98,6 +97,7 @@ class RemoteActivity : Activity() {
         val scroll = ScrollView(this).apply { setBackgroundColor(Color.parseColor("#0f172a")); addView(list) }
         applyInsets(scroll)
         setContentView(scroll)
+        showSystemBars() // only after the screen exists (Samsung crashes otherwise)
     }
 
     private fun manage(c: RemoteClient.Computer) {
@@ -591,22 +591,24 @@ class RemoteActivity : Activity() {
         }
     }
 
-    private fun hideSystemBars() {
+    private fun hideSystemBars() = try {
+        window.decorView // makes sure the window's view exists first
         if (Build.VERSION.SDK_INT >= 30) window.insetsController?.let {
             it.hide(WindowInsets.Type.systemBars()); it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         } else {
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         }
-    }
+    } catch (e: Exception) { }
 
-    private fun showSystemBars() {
+    private fun showSystemBars() = try {
+        window.decorView
         if (Build.VERSION.SDK_INT >= 30) window.insetsController?.show(WindowInsets.Type.systemBars())
         else {
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = 0
         }
-    }
+    } catch (e: Exception) { }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
