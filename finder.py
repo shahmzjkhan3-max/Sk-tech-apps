@@ -83,7 +83,7 @@ def search_archive(q: str, mediatype: str | None, rows: int = 30) -> list[dict]:
     query = f"({q}) AND NOT mediatype:collection AND NOT mediatype:account"
     if mediatype:
         query += f" AND mediatype:{mediatype}"
-    params = [("q", query), ("rows", str(rows)), ("page", "1"), ("output", "json"), ("sort[]", "downloads desc")]
+    params = [("q", query), ("rows", str(rows)), ("page", "1"), ("output", "json")]  # best match first
     params += [("fl[]", f) for f in ("identifier", "title", "mediatype", "downloads", "item_size", "year", "creator")]
     data = _json("https://archive.org/advancedsearch.php?" + urllib.parse.urlencode(params))
     out = []

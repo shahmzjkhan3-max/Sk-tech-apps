@@ -93,7 +93,7 @@ const jobsEl = $("#jobs");
 
 function jobRow(id, url, kind) {
   const li = document.createElement("li");
-  li.innerHTML = `<div><b>${kind === "audio" ? "🎵 Audio" : "🎬 Video"}</b> <span class="muted small"></span></div>
+  li.innerHTML = `<div><b>${kind === "finder" ? "🔎 Finder" : kind === "audio" ? "🎵 Audio" : "🎬 Video"}</b> <span class="muted small"></span></div>
     <div class="small state">Waiting in line…</div><div class="bar"><div style="width:0%"></div></div>
     <div class="row-actions"><button class="btn ghost sm cancel">Cancel</button></div>`;
   li.querySelector(".muted").textContent = url;
@@ -169,6 +169,13 @@ if (native) {
     if (!li) return;
     const pct = Math.max(0, Math.min(100, p.percent));
     li.querySelector(".bar > div").style.width = pct + "%";
+    if (p.line === "finder") {
+      li.querySelector(".state").textContent = `${p.paused ? "⏸ Paused" : "Downloading"} ${pct.toFixed(1)}%${p.detail ? " · " + p.detail : ""}`;
+      if (p.name) li.querySelector(".muted").textContent = p.name;
+      const pb = li.querySelector(".pause");
+      if (pb) pb.textContent = p.paused ? "▶ Resume" : "⏸ Pause";
+      return;
+    }
     li.querySelector(".state").textContent = !p.line && pct === 0
       ? "Getting video details…"
       : pct >= 100 || /Merger|ExtractAudio|ffmpeg/i.test(p.line || "")

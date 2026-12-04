@@ -357,6 +357,141 @@ class YtdlPlugin : Plugin() {
         }
     }
 
+    // ---------- 🔎 SK Finder (free, legal sources + SK engine) ----------
+    @PluginMethod
+    fun finderInfo(call: PluginCall) {
+        finderPool.execute {
+            val ok = Finder.engineAvailable()
+            call.resolve(JSObject().put("engine", ok).put("error", Finder.engineError))
+        }
+    }
+
+    @PluginMethod
+    fun finderSearch(call: PluginCall) {
+        val q = call.getString("q") ?: ""
+        val src = call.getString("src") ?: "all"
+        finderPool.execute {
+            try { call.resolve(JSObject.fromJSONObject(Finder.search(q, src))) } catch (e: Exception) { call.reject(e.message ?: "Search failed") }
+        }
+    }
+
+    @PluginMethod
+    fun finderFiles(call: PluginCall) {
+        val id = call.getString("id") ?: ""
+        finderPool.execute {
+            try { call.resolve(JSObject().put("files", Finder.archiveFiles(id))) } catch (e: Exception) {
+                call.reject("Could not read the file list (${e.javaClass.simpleName})")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun finderPickTorrent(call: PluginCall) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }
+        startActivityForResult(call, intent, "onTorrentPicked")
+    }
+
+    @ActivityCallback
+    private fun onTorrentPicked(call: PluginCall?, result: ActivityResult) {
+        if (call == null) return
+        val uri = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || uri == null) { call.resolve(JSObject()); return }
+        call.resolve(JSObject().put("uri", uri.toString()).put("name", displayName(uri) ?: "file.torrent"))
+    }
+
+    @PluginMethod
+    fun finderPause(call: PluginCall) {
+        val id = call.getString("id") ?: return call.reject("No id")
+        call.resolve(JSObject().put("ok", Finder.pause(id, call.getBoolean("on", true) == true)))
+    }
+
+    /** kind: url (one file) · archive (whole item, id) · magnet · torrent (uri of a .torrent file). Resolves like download(). */
+    @PluginMethod
+    fun finderGet(call: PluginCall) {
+        val id = call.getString("id") ?: return call.reject("No id")
+        val kind = call.getString("kind") ?: ""
+        val title = (call.getString("title") ?: "").ifBlank { "Download" }.take(200)
+        val url = call.getString("url") ?: ""
+        val ident = call.getString("ident") ?: ""
+        val magnet = (call.getString("magnet") ?: "").trim()
+        var data: ByteArray? = null
+        when (kind) {
+            "url" -> if (!Finder.allowedDirect(url)) return call.reject("This address is not allowed")
+            "archive" -> if (!Finder.validId(ident)) return call.reject("Bad item")
+            "magnet" -> if (!Finder.validMagnet(magnet)) return call.reject("This is not a magnet link (magnet:?xt=urn:btih:…)")
+            "torrent" -> {
+                data = try {
+                    context.contentResolver.openInputStream(Uri.parse(call.getString("uri")))!!.use { s ->
+                        val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(65536)
+                        while (out.size() <= Finder.MAX_TORRENT_FILE) { val k = s.read(buf); if (k < 0) break; out.write(buf, 0, k) }
+                        out.toByteArray()
+                    }
+                } catch (e: Exception) { null }
+                if (data == null || data.isEmpty() || data.size > Finder.MAX_TORRENT_FILE || data[0] != 'd'.code.toByte())
+                    return call.reject("Choose a .torrent file")
+            }
+            else -> return call.reject("Unknown kind")
+        }
+        askNotificationPermission()
+        val ctx = context.applicationContext
+        val owner = this
+        val job = Finder.Job(id)
+        Finder.jobs[id] = job
+        active[id] = Active(id, title, "finder").apply { started = true }
+        DownloadService.start(ctx)
+        finderPool.execute {
+            val work = File(ctx.cacheDir, "finder/$id")
+            fun report(pct: Double, detail: String, paused: Boolean, name: String?) {
+                active[id]?.percent = pct
+                DownloadService.refresh(ctx)
+                emit("progress", JSObject().put("id", id).put("percent", pct).put("eta", -1).put("line", "finder")
+                    .put("detail", detail).put("paused", paused).put("name", name ?: ""))
+            }
+            try {
+                work.deleteRecursively()
+                if (kind != "url" && !Finder.engineAvailable()) throw Exception("The SK engine is not available on this phone — use the single files (📄 Files) instead.")
+                report(0.0, if (kind == "url") "Starting…" else "Finding people who share it…", false, null)
+                val files = when (kind) {
+                    "url" -> Finder.direct(job, url, work) { p, d -> report(p, d, false, null) }
+                    "archive" -> Finder.engineDownload(job, work, null, null, "https://archive.org/download/$ident/${ident}_archive.torrent") { p, d, z, _ -> report(p, d, z, null) }
+                    "magnet" -> Finder.engineDownload(job, work, magnet, null, null) { p, d, z, n -> report(p, d, z, n) }
+                    else -> Finder.engineDownload(job, work, null, data, null) { p, d, z, n -> report(p, d, z, n) }
+                }
+                if (owner.alive) {
+                    val out = JSArray()
+                    for (f in files) out.put(JSObject().put("path", f.absolutePath).put("name", f.name).put("size", f.length()).put("mime", mimeOf(f.name)))
+                    call.resolve(JSObject().put("files", out))
+                    if (!owner.onScreen) DownloadService.finished(ctx, "✅ Download finished", files.joinToString("\n") { it.name } +
+                        "\nOpen SK Downloader to see it.", true)
+                } else {
+                    for (f in files) {
+                        val size = f.length()
+                        val saved = writeToDownloads(ctx, f)
+                        recordAway(ctx, saved.put("mime", mimeOf(f.name)).put("size", size))
+                        DownloadService.finished(ctx, "✅ Downloaded", "${f.name}\nSaved in Download/SK Downloader", true,
+                            Uri.parse(saved.getString("uri")), mimeOf(f.name))
+                    }
+                    work.deleteRecursively()
+                    emit("away", JSObject().put("id", id).put("ok", true))
+                }
+            } catch (e: Finder.Cancelled) {
+                work.deleteRecursively()
+                call.reject("Cancelled")
+                emit("away", JSObject().put("id", id).put("ok", false).put("error", "Cancelled"))
+            } catch (e: Exception) {
+                work.deleteRecursively()
+                val msg = (e.message ?: e.javaClass.simpleName).take(300)
+                call.reject(msg)
+                if (!owner.alive || !owner.onScreen) DownloadService.finished(ctx, "❌ Download failed", "$title\n$msg", false)
+                emit("away", JSObject().put("id", id).put("ok", false).put("error", msg))
+            } finally {
+                active.remove(id)
+                Finder.jobs.remove(id)
+                DownloadService.refresh(ctx, true)
+            }
+        }
+    }
+
     @PluginMethod
     fun cancel(call: PluginCall) {
         val id = call.getString("id") ?: return call.reject("No id")
@@ -499,6 +634,8 @@ class YtdlPlugin : Plugin() {
     companion object {
         /** One download at a time, shared by every screen of the app. */
         val downloads = Executors.newSingleThreadExecutor()
+        /** SK Finder: searches and its downloads (several at once, alongside yt-dlp). */
+        val finderPool = Executors.newCachedThreadPool()
         val active: MutableMap<String, Active> = java.util.Collections.synchronizedMap(LinkedHashMap())
         private val cancelled = java.util.Collections.synchronizedSet(HashSet<String>())
         @Volatile private var current: YtdlPlugin? = null
@@ -511,6 +648,7 @@ class YtdlPlugin : Plugin() {
 
         private fun cancelOne(id: String): Boolean {
             val job = active[id] ?: return false
+            if (job.kind == "finder") return Finder.cancel(id)
             if (job.started) return YoutubeDL.destroyProcessById(id)
             cancelled.add(id)
             return true

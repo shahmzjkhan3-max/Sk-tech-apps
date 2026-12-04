@@ -31,6 +31,7 @@
     <button class="tool" id="t-player"><span>▶</span>Player</button>
     <button class="tool" id="t-editor"><span>✂</span>Editor</button>
     <button class="tool" id="t-remote"><span>🖥</span>Remote</button>
+    <button class="tool" id="t-finder"><span>🔎</span>Finder</button>
   </section>
 
   <section class="card">
@@ -64,6 +65,28 @@
     <p class="small muted" id="lang-note" hidden>Languages and captions work when the site offers them (YouTube often does). Captions are put inside the video — turn them on in the player with <b>CC</b>.</p>
     <button class="btn big" id="go">⬇ Download</button>
     <p class="small muted" id="engine">Starting the downloader…</p>
+  </section>
+
+  <section class="card" id="finder" hidden>
+    <h3>🔎 SK Finder</h3>
+    <p class="small muted">Naam likhein aur dhoondein — movies, dramay, cartoon, exercise, naat/tilawat, kitabein, software… sirf free aur jaiz jagahon se. Na mile to search engine badal kar dekhein.</p>
+    <label>Search engine <select id="fd-src">
+      <option value="all">🌐 All sources (sab jagah)</option>
+      <option value="archive">📚 Internet Archive — everything</option>
+      <option value="archive_movies">🎬 Archive — movies, dramas, videos</option>
+      <option value="archive_audio">🎵 Archive — audio, naat, tilawat, songs</option>
+      <option value="archive_texts">📖 Archive — books</option>
+      <option value="archive_software">🎮 Archive — software, old games</option>
+      <option value="commons">🖼 Wikimedia Commons — free videos, audio, photos</option>
+    </select></label>
+    <form class="url-row" id="fd-form"><input id="fd-q" type="search" placeholder="e.g. exercise, cartoon, Quran" autocomplete="off" enterkeyhint="search"><button class="btn" id="fd-go">🔎</button></form>
+    <p class="small muted" id="fd-msg"></p>
+    <ul class="list" id="fd-results"></ul>
+    <details class="fd-more"><summary>🧲 Paas link ya file hai? (magnet / .torrent)</summary>
+      <div class="url-row" style="margin-top:8px"><input id="fd-magnet" placeholder="magnet:?xt=urn:btih:…" autocomplete="off"><button class="btn" id="fd-magnet-go" type="button">⬇</button></div>
+      <div class="row-actions"><button class="btn ghost sm" id="fd-torrent" type="button">📂 Choose .torrent file</button></div>
+      <p class="small muted">Sirf wahi download karein jis ki ijazat ho (free / apni / public domain). Download ke dauraan doosre log bhi aap se hissa le sakte hain; mukammal hote hi SK engine share karna band kar deta hai.</p>
+    </details>
   </section>
 
   <section class="card" id="edit-card" hidden>
@@ -166,6 +189,17 @@
         <li><b>Hifazat:</b> sab kuch encrypted hai; password aur laptop par Allow ke baghair koi naya phone nahi jud sakta. Jab phone juda ho, laptop par upar <b>laal patti</b> dikhti hai — wahan <b>Disconnect</b>. Laptop par “Paired phones…” se kisi phone ko hata sakte hain.</li>
         <li>Laptop band / sleep ho ya SK Downloader band ho to connect nahi hoga. “Start SK Downloader when Windows starts” tick kar dein.</li>
         <li><b>Office laptop:</b> pehle IT department se ijazat lein.</li>
+      </ul>
+    </details>
+
+    <details><summary>🔎 SK Finder — dhoondein aur download karein</summary>
+      <ul>
+        <li>Upar <b>🔎 Finder</b> dabayen, naam likhein (jaise "exercise", "cartoon", "Quran") aur 🔎.</li>
+        <li><b>Search engine</b> list se badal sakte hain: sab jagah ek saath, ya sirf Archive (movies / audio / kitabein / software) ya Wikimedia Commons. Ek mein na mile to doosra chun lein — search khud dobara ho jaati hai.</li>
+        <li><b>📄 Files</b> = item ke andar ki files, koi ek file download karein. <b>⬇ All</b> = poora item (SK engine). <b>🔗</b> = asal page.</li>
+        <li><b>🧲 Magnet / .torrent:</b> jo link ya file aap ke paas ho, wo bhi SK engine se download hoti hai — ⏸ Pause / ▶ Resume / Cancel.</li>
+        <li>Mukammal file "My downloads" mein aati hai — Play / Edit / Share. Mukammal hote hi SK engine doosron se share karna band kar deta hai.</li>
+        <li>Bari files ke liye Wi-Fi behtar hai. Sirf free / jaiz cheezen download karein.</li>
       </ul>
     </details>
 
@@ -273,5 +307,6 @@
 <div id="toast" role="status"></div>
 <script src="capacitor.js"></script>
 <script src="app.js"></script>
+<script src="finder.js"></script>
 </body>
 </html>
