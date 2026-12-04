@@ -75,7 +75,7 @@
       const li = el("li", { class: "fd-item" });
       const box = el("div", { class: "grow" });
       box.append(el("div", { class: "fd-title" }, `${r.icon} ${r.title}`));
-      const meta = [r.source, r.kind, r.year, r.by, r.size, r.popular ? r.popular.toLocaleString() + " downloads" : ""].filter(Boolean).join(" · ");
+      const meta = [r.source, r.kind, r.year, r.by, r.size, r.popular ? r.popular.toLocaleString() + (r.views ? " views" : " downloads") : ""].filter(Boolean).join(" · ");
       box.append(el("div", { class: "muted" }, meta));
       const files = el("div", { class: "fd-files" });
       const act = el("div", { class: "actions fd-actions" });
@@ -93,6 +93,15 @@
           if (await post({ kind: "archive", id: r.id, title: r.title })) eb.textContent = "✅ Added"; else eb.disabled = false;
         };
         act.append(eb);
+      }
+      if (r.video) { // YouTube: the normal downloader, with the chosen video / audio settings
+        const vb = el("button", { class: "link", type: "button" }, "⬇ Download");
+        vb.onclick = () => {
+          const f = document.getElementById("dl-form");
+          f.url.value = r.video; vb.disabled = true; vb.textContent = "✅ Added";
+          f.requestSubmit(); f.scrollIntoView({ behavior: "smooth" });
+        };
+        act.append(vb);
       }
       if (r.url) {
         const db = el("button", { class: "link", type: "button" }, "⬇ Download");

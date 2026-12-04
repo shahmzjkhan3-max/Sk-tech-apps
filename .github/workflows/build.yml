@@ -60,6 +60,7 @@ jobs:
         run: |
           python finder.py "exercise" all
           python -c "import finder; r,p=finder.search('latest movie','all'); print([(x['year'],x['title'][:40]) for x in r[:5]]); assert r and not p and all(x['kind']=='movies' for x in r), (p, set(x['kind'] for x in r))"
+          python -c "import finder; r,p=finder.search('Quran tilawat urdu tarjuma','youtube'); print(len(r), p, [x['title'][:40] for x in r[:3]]); print('WARNING: YouTube search empty on CI' if not r else 'youtube ok')"
       - name: SK Browser self-test (real Windows)
         env: { SK_SELFTEST_OUT: "${{ runner.temp }}/browser-src.json" }
         run: python windows/browser.py --selftest

@@ -72,7 +72,7 @@
     for (const r of results) {
       const li = el("li", "fd-item");
       li.append(el("div", "t", `${r.icon} ${r.title}`));
-      const meta = [r.source, r.kind, r.year, r.by, r.size, r.popular ? Number(r.popular).toLocaleString() + " downloads" : ""].filter(Boolean).join(" · ");
+      const meta = [r.source, r.kind, r.year, r.by, r.size, r.popular ? Number(r.popular).toLocaleString() + (r.views ? " views" : " downloads") : ""].filter(Boolean).join(" · ");
       li.append(el("div", "small muted", meta));
       const act = el("div", "row-actions");
       const files = el("div", "fd-files");
@@ -89,6 +89,11 @@
           get({ kind: "archive", ident: r.id, title: r.title }, r.title);
         };
         act.append(eb);
+      }
+      if (r.video) { // YouTube: use the normal downloader with the chosen video / audio settings
+        const vb = el("button", "btn sm", "⬇ Download");
+        vb.onclick = () => { vb.disabled = true; vb.textContent = "✓ Added"; $("#url").value = r.video; $("#go").click(); };
+        act.append(vb);
       }
       if (r.url) {
         const db = el("button", "btn sm", "⬇ Download");

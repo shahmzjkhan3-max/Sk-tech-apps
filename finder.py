@@ -27,6 +27,7 @@ MAX_TORRENT_FILE = 10 * 1024 * 1024
 
 SOURCES = [
     ("all", "🌐 All sources (sab jagah)"),
+    ("youtube", "🎥 YouTube — videos, tilawat, naat, lectures"),
     ("archive", "📚 Internet Archive — everything"),
     ("archive_movies", "🎬 Archive — movies, dramas, videos"),
     ("archive_audio", "🎵 Archive — audio, naat, tilawat, songs, audiobooks"),
@@ -35,6 +36,26 @@ SOURCES = [
     ("commons", "🖼 Wikimedia Commons — free videos, audio, photos"),
 ]
 SOURCE_IDS = {s for s, _ in SOURCES}
+_YT_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+
+
+def search_youtube(q: str, rows: int = 20, newest: bool = False) -> list[dict]:
+    import yt_dlp
+    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "extract_flat": "in_playlist", "skip_download": True}) as y:
+        info = y.extract_info(("ytsearchdate" if newest else "ytsearch") + f"{rows}:{q}", download=False)
+    out = []
+    for e in info.get("entries") or []:
+        vid = str(e.get("id") or "")
+        if not _YT_ID.fullmatch(vid):
+            continue
+        d = int(e.get("duration") or 0)
+        length = "" if d <= 0 else (f"{d // 3600}:{d // 60 % 60:02d}:{d % 60:02d}" if d >= 3600 else f"{d // 60}:{d % 60:02d}")
+        link = f"https://www.youtube.com/watch?v={vid}"
+        out.append({"source": "YouTube", "src": "youtube", "id": vid, "title": str(e.get("title") or vid)[:200],
+                    "kind": "video", "icon": "🎥", "year": "", "by": str(e.get("channel") or e.get("uploader") or "")[:80],
+                    "size": length, "bytes": 0, "popular": int(e.get("view_count") or 0), "views": True,
+                    "page": link, "video": link, "files": False, "engine": False})
+    return out
 _ARCHIVE_TYPES = {"archive": None, "archive_movies": "movies", "archive_audio": "audio",
                   "archive_texts": "texts", "archive_software": "software"}
 KIND_ICON = {"movies": "🎬", "audio": "🎵", "texts": "📖", "software": "🎮", "image": "🖼", "data": "📄",
@@ -91,16 +112,16 @@ MOVIE_WORDS = {"movie", "movies", "film", "films", "cinema", "picture", "drama",
 NEW_WORDS = {"latest", "new", "newest", "recent", "lates", "letest", "لیٹسٹ", "نیو", "نئی", "نیا", "نئے", "تازہ"}
 
 
-def understand(q: str, src: str) -> tuple[str, str, bool]:
+def understand(q: str, src: str) -> tuple[str, str, bool, bool]:
     """Turns "latest movie" into (title words, source, newest-first)."""
     words = q.split()
     low = [w.lower().strip(".,!?") for w in words]
     movie = any(w in MOVIE_WORDS - {"full", "hd", "download", "ڈاؤن", "لوڈ"} for w in low)
     newest = any(w in NEW_WORDS for w in low)
     rest = " ".join(w for w, l in zip(words, low) if l not in MOVIE_WORDS and l not in NEW_WORDS)
-    if movie and src in ("all", "archive"):
+    if movie and src == "archive":
         src = "archive_movies"
-    return rest, src, newest
+    return rest, src, newest, movie
 
 
 def search_archive(q: str, mediatype: str | None, rows: int = 30, newest: bool = False) -> list[dict]:
@@ -165,12 +186,17 @@ def search(q: str, src: str) -> tuple[list[dict], list[str]]:
     q = " ".join(q.split())[:200]
     if not q:
         return [], []
-    q, src, newest = understand(q, src)
+    full = q
+    q, src, newest, movie = understand(q, src)
     jobs = {}
     if src == "all":
-        jobs = {"Internet Archive": lambda: search_archive(q, None, 30, newest)}
         if q:
-            jobs["Wikimedia Commons"] = lambda: search_commons(q, 20)
+            jobs["YouTube"] = lambda: search_youtube(q, 20, newest)
+        jobs["Internet Archive"] = lambda: search_archive(q, "movies" if movie else None, 25, newest)
+        if q and not movie:
+            jobs["Wikimedia Commons"] = lambda: search_commons(q, 15)
+    elif src == "youtube":
+        jobs = {"YouTube": lambda: search_youtube(q or full, 40, newest)}
     elif src in _ARCHIVE_TYPES:
         jobs = {"Internet Archive": lambda: search_archive(q, _ARCHIVE_TYPES[src], 40, newest)}
     elif src == "commons":

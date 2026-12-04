@@ -40,6 +40,30 @@ object Finder {
     private val icons = mapOf("movies" to "🎬", "video" to "🎬", "audio" to "🎵", "etree" to "🎵", "texts" to "📖",
         "software" to "🎮", "image" to "🖼")
 
+    /** YouTube search, provided by the plugin (it owns yt-dlp): (words, how many, newest first) -> raw entries JSON. */
+    @Volatile var ytSearch: ((String, Int, Boolean) -> String)? = null
+    private val YT_ID = Regex("[A-Za-z0-9_-]{11}")
+
+    fun searchYoutube(q: String, rows: Int, newest: Boolean): List<JSONObject> {
+        val run = ytSearch ?: throw Exception("engine not ready")
+        val entries = JSONObject(run(q, rows, newest)).optJSONArray("entries") ?: JSONArray()
+        val out = mutableListOf<JSONObject>()
+        for (i in 0 until entries.length()) {
+            val e = entries.optJSONObject(i) ?: continue
+            val id = e.optString("id")
+            if (!YT_ID.matches(id)) continue
+            val d = e.optDouble("duration", 0.0).let { if (it.isNaN()) 0 else it.toInt() }
+            val len = if (d <= 0) "" else if (d >= 3600) "%d:%02d:%02d".format(d / 3600, d / 60 % 60, d % 60) else "%d:%02d".format(d / 60, d % 60)
+            val link = "https://www.youtube.com/watch?v=$id"
+            out.add(JSONObject().put("source", "YouTube").put("src", "youtube").put("id", id)
+                .put("title", str(e.opt("title")).ifEmpty { id }.take(200)).put("kind", "video").put("icon", "🎥")
+                .put("year", "").put("by", str(e.opt("channel")).ifEmpty { str(e.opt("uploader")) }.take(80))
+                .put("size", len).put("bytes", 0).put("popular", e.optLong("view_count", 0)).put("views", true)
+                .put("page", link).put("video", link).put("files", false).put("engine", false))
+        }
+        return out
+    }
+
     fun validId(id: String) = ID_RE.matches(id)
     fun validMagnet(m: String) = MAGNET_RE.matches(m.trim())
 
@@ -160,11 +184,17 @@ object Finder {
         fun low(w: String) = w.lowercase().trim('.', ',', '!', '?')
         val newest = words.any { low(it) in newWords }
         var src = srcIn
-        if (words.any { low(it) in movieWords } && (src == "all" || src == "archive")) src = "archive_movies"
+        val movie = words.any { low(it) in movieWords }
+        if (movie && src == "archive") src = "archive_movies"
         val q = words.filter { low(it) !in movieWords && low(it) !in newWords && low(it) !in fillerWords }.joinToString(" ")
         val jobs = linkedMapOf<String, () -> List<JSONObject>>()
         when {
-            src == "all" -> { jobs["Internet Archive"] = { searchArchive(q, null, 30, newest) }; if (q.isNotEmpty()) jobs["Wikimedia Commons"] = { searchCommons(q, 20) } }
+            src == "all" -> {
+                if (q.isNotEmpty()) jobs["YouTube"] = { searchYoutube(q, 20, newest) }
+                jobs["Internet Archive"] = { searchArchive(q, if (movie) "movies" else null, 25, newest) }
+                if (q.isNotEmpty() && !movie) jobs["Wikimedia Commons"] = { searchCommons(q, 15) }
+            }
+            src == "youtube" -> jobs["YouTube"] = { searchYoutube(q.ifEmpty { all }, 40, newest) }
             src in archiveTypes -> jobs["Internet Archive"] = { searchArchive(q, archiveTypes[src], 40, newest) }
             src == "commons" -> jobs["Wikimedia Commons"] = { searchCommons(q, 40) }
             else -> throw Exception("Unknown source")

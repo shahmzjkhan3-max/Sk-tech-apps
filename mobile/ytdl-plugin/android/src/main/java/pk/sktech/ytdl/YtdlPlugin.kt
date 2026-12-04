@@ -48,6 +48,12 @@ class YtdlPlugin : Plugin() {
         CrashReport.install(context)
         activity?.let { CrashReport.showIfAny(it) }
         readShare(activity?.intent)
+        Finder.ytSearch = { q, n, newest ->
+            ensureReady()
+            val req = YoutubeDLRequest((if (newest) "ytsearchdate" else "ytsearch") + "$n:$q")
+            req.addOption("--flat-playlist"); req.addOption("-J"); req.addOption("--no-warnings")
+            YoutubeDL.execute(req, "yts" + System.nanoTime(), false) { _, _, _ -> }.out
+        }
     }
 
     override fun handleOnResume() { super.handleOnResume(); onScreen = true }
