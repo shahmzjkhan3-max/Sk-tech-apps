@@ -15,6 +15,7 @@ import re
 import shutil
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -53,7 +54,11 @@ def _get(url: str, limit: int = 8 * 1024 * 1024) -> bytes:
 
 
 def _json(url: str):
-    return json.loads(_get(url).decode("utf-8", "replace"))
+    try:
+        return json.loads(_get(url).decode("utf-8", "replace"))
+    except (urllib.error.URLError, TimeoutError, ConnectionError):
+        time.sleep(1.5)  # one more try: archive.org sometimes drops a request
+        return json.loads(_get(url).decode("utf-8", "replace"))
 
 
 def human(n) -> str:
@@ -79,11 +84,34 @@ def allowed_direct(url: str) -> bool:
 
 # ------------------------------------------------------------------ search
 
-def search_archive(q: str, mediatype: str | None, rows: int = 30) -> list[dict]:
+# words that say WHAT is wanted ("movie", "مووی") or WHEN ("latest", "نئی") rather than a title
+MOVIE_WORDS = {"movie", "movies", "film", "films", "cinema", "picture", "drama", "dramas", "series", "video", "videos",
+               "مووی", "موویز", "مووىز", "فلم", "فلمیں", "فلمز", "فیلم", "ڈرامہ", "ڈرامے", "ویڈیو", "سیریز",
+               "full", "hd", "download", "ڈاؤن", "لوڈ"}
+NEW_WORDS = {"latest", "new", "newest", "recent", "lates", "letest", "لیٹسٹ", "نیو", "نئی", "نیا", "نئے", "تازہ"}
+
+
+def understand(q: str, src: str) -> tuple[str, str, bool]:
+    """Turns "latest movie" into (title words, source, newest-first)."""
+    words = q.split()
+    low = [w.lower().strip(".,!?") for w in words]
+    movie = any(w in MOVIE_WORDS - {"full", "hd", "download", "ڈاؤن", "لوڈ"} for w in low)
+    newest = any(w in NEW_WORDS for w in low)
+    rest = " ".join(w for w, l in zip(words, low) if l not in MOVIE_WORDS and l not in NEW_WORDS)
+    if movie and src in ("all", "archive"):
+        src = "archive_movies"
+    return rest, src, newest
+
+
+def search_archive(q: str, mediatype: str | None, rows: int = 30, newest: bool = False) -> list[dict]:
+    if not q:  # only "latest movie": full films, newest first
+        q, newest = "collection:feature_films" if mediatype == "movies" else "*", True
     query = f"({q}) AND NOT mediatype:collection AND NOT mediatype:account"
     if mediatype:
         query += f" AND mediatype:{mediatype}"
     params = [("q", query), ("rows", str(rows)), ("page", "1"), ("output", "json")]  # best match first
+    if newest:
+        params += [("sort[]", "year desc"), ("sort[]", "addeddate desc")]
     params += [("fl[]", f) for f in ("identifier", "title", "mediatype", "downloads", "item_size", "year", "creator")]
     data = _json("https://archive.org/advancedsearch.php?" + urllib.parse.urlencode(params))
     out = []
@@ -137,11 +165,14 @@ def search(q: str, src: str) -> tuple[list[dict], list[str]]:
     q = " ".join(q.split())[:200]
     if not q:
         return [], []
+    q, src, newest = understand(q, src)
     jobs = {}
     if src == "all":
-        jobs = {"Internet Archive": lambda: search_archive(q, None, 30), "Wikimedia Commons": lambda: search_commons(q, 20)}
+        jobs = {"Internet Archive": lambda: search_archive(q, None, 30, newest)}
+        if q:
+            jobs["Wikimedia Commons"] = lambda: search_commons(q, 20)
     elif src in _ARCHIVE_TYPES:
-        jobs = {"Internet Archive": lambda: search_archive(q, _ARCHIVE_TYPES[src], 40)}
+        jobs = {"Internet Archive": lambda: search_archive(q, _ARCHIVE_TYPES[src], 40, newest)}
     elif src == "commons":
         jobs = {"Wikimedia Commons": lambda: search_commons(q, 40)}
     results, problems = [], []
@@ -149,7 +180,7 @@ def search(q: str, src: str) -> tuple[list[dict], list[str]]:
         futs = {name: ex.submit(fn) for name, fn in jobs.items()}
         for name, f in futs.items():
             try:
-                results.extend(f.result(timeout=TIMEOUT + 5))
+                results.extend(f.result(timeout=TIMEOUT * 2 + 5))
             except Exception as e:  # noqa: BLE001 - one source failing must not break the others
                 problems.append(f"{name}: {type(e).__name__}")
     return results, problems

@@ -82,7 +82,10 @@ object Finder {
         return out.toByteArray()
     }
 
-    private fun getJson(url: String) = JSONObject(String(getBytes(url), Charsets.UTF_8))
+    private fun getJson(url: String): JSONObject {
+        val bytes = try { getBytes(url) } catch (e: java.io.IOException) { Thread.sleep(1500); getBytes(url) } // one retry
+        return JSONObject(String(bytes, Charsets.UTF_8))
+    }
 
     private fun str(o: Any?): String = when (o) {
         null, JSONObject.NULL -> ""
@@ -92,11 +95,20 @@ object Finder {
 
     // ------------------------------------------------------------------ search
 
-    fun searchArchive(q: String, mediatype: String?, rows: Int): List<JSONObject> {
+    // words that say WHAT is wanted ("movie", "مووی") or WHEN ("latest", "نئی") rather than a title
+    private val movieWords = setOf("movie", "movies", "film", "films", "cinema", "picture", "drama", "dramas", "series", "video", "videos",
+        "مووی", "موویز", "مووىز", "فلم", "فلمیں", "فلمز", "فیلم", "ڈرامہ", "ڈرامے", "ویڈیو", "سیریز")
+    private val fillerWords = setOf("full", "hd", "download", "ڈاؤن", "لوڈ")
+    private val newWords = setOf("latest", "new", "newest", "recent", "lates", "letest", "لیٹسٹ", "نیو", "نئی", "نیا", "نئے", "تازہ")
+
+    fun searchArchive(qIn: String, mediatype: String?, rows: Int, newestIn: Boolean = false): List<JSONObject> {
+        var q = qIn; var newest = newestIn
+        if (q.isEmpty()) { q = if (mediatype == "movies") "collection:feature_films" else "*"; newest = true }
         var query = "($q) AND NOT mediatype:collection AND NOT mediatype:account"
         if (mediatype != null) query += " AND mediatype:$mediatype"
         val fl = listOf("identifier", "title", "mediatype", "downloads", "item_size", "year", "creator").joinToString("") { "&fl[]=$it" }
-        val data = getJson("https://archive.org/advancedsearch.php?q=${enc(query)}&rows=$rows&page=1&output=json$fl")
+        val sort = if (newest) "&sort[]=${enc("year desc")}&sort[]=${enc("addeddate desc")}" else ""
+        val data = getJson("https://archive.org/advancedsearch.php?q=${enc(query)}&rows=$rows&page=1&output=json$fl$sort")
         val docs = data.optJSONObject("response")?.optJSONArray("docs") ?: JSONArray()
         val out = mutableListOf<JSONObject>()
         for (i in 0 until docs.length()) {
@@ -138,21 +150,28 @@ object Finder {
 
     private val searchPool = Executors.newFixedThreadPool(3)
 
-    fun search(text: String, src: String): JSONObject {
-        val q = text.trim().split(Regex("\\s+")).joinToString(" ").take(200)
+    fun search(text: String, srcIn: String): JSONObject {
+        val all = text.trim().split(Regex("\\s+")).joinToString(" ").take(200)
         val results = JSONArray()
         val problems = JSONArray()
-        if (q.isEmpty()) return JSONObject().put("results", results).put("problems", problems)
+        if (all.isEmpty()) return JSONObject().put("results", results).put("problems", problems)
+        // "latest movie" -> movies only, newest first; the remaining words are the title
+        val words = all.split(" ")
+        fun low(w: String) = w.lowercase().trim('.', ',', '!', '?')
+        val newest = words.any { low(it) in newWords }
+        var src = srcIn
+        if (words.any { low(it) in movieWords } && (src == "all" || src == "archive")) src = "archive_movies"
+        val q = words.filter { low(it) !in movieWords && low(it) !in newWords && low(it) !in fillerWords }.joinToString(" ")
         val jobs = linkedMapOf<String, () -> List<JSONObject>>()
         when {
-            src == "all" -> { jobs["Internet Archive"] = { searchArchive(q, null, 30) }; jobs["Wikimedia Commons"] = { searchCommons(q, 20) } }
-            src in archiveTypes -> jobs["Internet Archive"] = { searchArchive(q, archiveTypes[src], 40) }
+            src == "all" -> { jobs["Internet Archive"] = { searchArchive(q, null, 30, newest) }; if (q.isNotEmpty()) jobs["Wikimedia Commons"] = { searchCommons(q, 20) } }
+            src in archiveTypes -> jobs["Internet Archive"] = { searchArchive(q, archiveTypes[src], 40, newest) }
             src == "commons" -> jobs["Wikimedia Commons"] = { searchCommons(q, 40) }
             else -> throw Exception("Unknown source")
         }
         val futures = jobs.mapValues { (_, fn) -> searchPool.submit<List<JSONObject>> { fn() } }
         for ((name, f) in futures) {
-            try { f.get(30, TimeUnit.SECONDS).forEach { results.put(it) } } catch (e: Exception) {
+            try { f.get(50, TimeUnit.SECONDS).forEach { results.put(it) } } catch (e: Exception) {
                 problems.put("$name: ${(e.cause ?: e).javaClass.simpleName}")
             }
         }

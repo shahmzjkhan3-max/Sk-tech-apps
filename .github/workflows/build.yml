@@ -57,7 +57,9 @@ jobs:
       - name: Ad / tracker blocklist for SK Browser
         run: python tools/make_blocklist.py blocklist.txt
       - name: SK Finder self-test (real internet — Archive + Commons, engine)
-        run: python finder.py "exercise" all
+        run: |
+          python finder.py "exercise" all
+          python -c "import finder; r,p=finder.search('latest movie','all'); print([(x['year'],x['title'][:40]) for x in r[:5]]); assert r and not p and all(x['kind']=='movies' for x in r), (p, set(x['kind'] for x in r))"
       - name: SK Browser self-test (real Windows)
         env: { SK_SELFTEST_OUT: "${{ runner.temp }}/browser-src.json" }
         run: python windows/browser.py --selftest

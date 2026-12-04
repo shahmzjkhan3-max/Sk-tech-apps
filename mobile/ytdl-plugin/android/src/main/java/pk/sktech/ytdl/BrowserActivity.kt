@@ -13,6 +13,8 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
@@ -45,6 +47,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -96,6 +99,10 @@ class BrowserActivity : Activity() {
     private lateinit var address: EditText
     private lateinit var lock: TextView
     private lateinit var tabsButton: Button
+    private lateinit var stripBar: LinearLayout
+    private lateinit var strip: LinearLayout
+    private lateinit var stripScroll: HorizontalScrollView
+    private val stripRedraw = Runnable { renderStrip() }
     private lateinit var keyButton: Button
     private lateinit var progress: ProgressBar
     private val chrome = mutableListOf<TextView>()
@@ -264,7 +271,8 @@ class BrowserActivity : Activity() {
         val bar = Color.parseColor(when { incog -> "#2e1065"; dark -> "#111827"; else -> "#f1f5f9" })
         val field = Color.parseColor(when { incog -> "#4c1d95"; dark -> "#1f2937"; else -> "#ffffff" })
         val fg = if (incog || dark) Color.WHITE else Color.parseColor("#0f172a")
-        root.setBackgroundColor(bar); top.setBackgroundColor(bar); bottom.setBackgroundColor(bar)
+        root.setBackgroundColor(bar); top.setBackgroundColor(bar); bottom.setBackgroundColor(bar); stripBar.setBackgroundColor(bar)
+        renderStrip()
         address.setBackgroundColor(field); address.setTextColor(fg)
         address.hint = if (incog) "🕶 Incognito — search or type a website" else "Search or type a website"
         chrome.forEach { it.setTextColor(fg) }
@@ -404,6 +412,7 @@ class BrowserActivity : Activity() {
         applyColors()
         showUrl(w.url)
         tabsButton.text = "${Tabs.list.size}"
+        renderStrip()
         saveTabs()
     }
 
@@ -443,6 +452,45 @@ class BrowserActivity : Activity() {
     private fun tabTitle(t: Tab): String {
         if (!t.loaded) return t.pending?.takeIf { it.isNotBlank() }?.let { Uri.parse(it).host } ?: "Home"
         return t.web.title?.takeIf { it.isNotBlank() && !it.startsWith(HOME) && t.url != null } ?: "Home"
+    }
+
+    private fun refreshStrip() { main.removeCallbacks(stripRedraw); main.postDelayed(stripRedraw, 150) }
+
+    /** Chrome-style row of tabs at the top: tap = open, ✕ = close, long-press = list of all tabs. */
+    private fun renderStrip() {
+        if (!::strip.isInitialized) return
+        strip.removeAllViews()
+        val dark = isDark()
+        Tabs.list.forEachIndexed { i, t ->
+            val cur = i == Tabs.current
+            val bg = when {
+                t.incognito && cur -> "#6d28d9"; t.incognito -> "#3b0764"
+                cur && dark -> "#374151"; cur -> "#ffffff"; dark -> "#1f2937"; else -> "#e2e8f0"
+            }
+            val fg = if (t.incognito || dark) Color.WHITE else Color.parseColor("#0f172a")
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat(); setColor(Color.parseColor(bg))
+                    if (cur) setStroke(dp(2), Color.parseColor("#0284c7"))
+                }
+                setPadding(dp(10), 0, 0, 0)
+                setOnClickListener { val n = Tabs.list.indexOf(t); if (n >= 0 && n != Tabs.current) showTab(n) }
+                setOnLongClickListener { tabsDialog(); true }
+            }
+            chip.addView(TextView(this).apply {
+                text = (if (t.incognito) "🕶 " else "") + tabTitle(t)
+                setSingleLine(); ellipsize = TextUtils.TruncateAt.END; maxWidth = dp(130); minWidth = dp(48)
+                textSize = 13f; setTextColor(fg); if (cur) typeface = Typeface.DEFAULT_BOLD
+            })
+            chip.addView(TextView(this).apply {
+                text = "✕"; textSize = 13f; setTextColor(fg); setPadding(dp(8), dp(6), dp(8), dp(6))
+                contentDescription = "Close tab"
+                setOnClickListener { val n = Tabs.list.indexOf(t); if (n >= 0) closeTab(n) }
+            })
+            strip.addView(chip, LinearLayout.LayoutParams(WRAP_CONTENT, dp(34)).apply { marginEnd = dp(6) })
+        }
+        strip.post { strip.getChildAt(Tabs.current)?.let { c -> stripScroll.smoothScrollTo(maxOf(0, c.left - dp(40)), 0) } }
     }
 
     private fun tabsDialog() {
@@ -565,6 +613,7 @@ class BrowserActivity : Activity() {
 
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 Tabs.fileUrl.remove(view)
+                refreshStrip()
                 Uri.parse(url ?: "").let { u ->
                     if (u.host == "accounts.google.com") u.getQueryParameter("continue")?.let { c -> tabOf(view)?.googleContinue = c }
                 }
@@ -593,7 +642,7 @@ class BrowserActivity : Activity() {
                 progress.visibility = if (p in 1..99) View.VISIBLE else View.GONE
             }
 
-            override fun onReceivedTitle(view: WebView, title: String?) { remember(view, view.url) }
+            override fun onReceivedTitle(view: WebView, title: String?) { remember(view, view.url); refreshStrip() }
 
             override fun onPermissionRequest(request: PermissionRequest) { request.deny() } // no camera / mic
 
@@ -942,6 +991,18 @@ class BrowserActivity : Activity() {
             addView(tabsButton)
             addView(button("⋮") { menu() })
         }
+        strip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(6), 0, dp(6), 0) }
+        stripScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(strip) }
+        val plus = button("＋") { newTab(null, false) }.apply {
+            textSize = 22f; contentDescription = "New tab (hold for incognito)"
+            setOnLongClickListener { newTab(null, true); toast("🕶 Incognito tab"); true }
+        }
+        stripBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), dp(2), 0)
+            addView(stripScroll, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(plus, LinearLayout.LayoutParams(WRAP_CONTENT, dp(38)))
+        }
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; visibility = View.GONE }
         holder = FrameLayout(this)
         val download = Button(this).apply {
@@ -961,6 +1022,7 @@ class BrowserActivity : Activity() {
         }
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            addView(stripBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(this@BrowserActivity.top, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(progress, LinearLayout.LayoutParams(MATCH_PARENT, dp(3)))
             addView(holder, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
