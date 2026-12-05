@@ -1126,7 +1126,14 @@ class BrowserActivity : Activity() {
     private fun wipeData() {
         CookieManager.getInstance().removeAllCookies(null)
         CookieManager.getInstance().flush()
-        WebStorage.getInstance().deleteAllData()
+        // websites' stored data only — never SK Downloader's own page (localhost), which keeps the app's settings
+        val ws = WebStorage.getInstance()
+        ws.getOrigins { m ->
+            (m as? Map<*, *>)?.keys?.forEach { o ->
+                val origin = o?.toString() ?: return@forEach
+                if (Uri.parse(origin).host != "localhost") ws.deleteOrigin(origin)
+            }
+        }
         Tabs.list.forEach { it.web.clearCache(true); @Suppress("DEPRECATION") it.web.clearFormData() }
         if (Tabs.list.isEmpty()) WebView(this).apply { clearCache(true); destroy() }
     }

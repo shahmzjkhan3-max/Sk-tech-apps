@@ -8,10 +8,36 @@ const native = !!Cap?.isNativePlatform?.() && typeof core.registerPlugin === "fu
 const Ytdl = native ? core.registerPlugin("Ytdl") : null;
 const Clipboard = native ? core.registerPlugin("Clipboard") : null;
 
+// Settings live in the page's storage AND in a copy inside the app (Android), so nothing can wipe them.
+let backupTimer = 0;
+function backupSettings() {
+  if (!native) return;
+  clearTimeout(backupTimer);
+  backupTimer = setTimeout(() => {
+    const all = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k.startsWith("skd-")) all[k] = localStorage.getItem(k);
+    }
+    Ytdl.backupSettings({ data: JSON.stringify(all) }).catch(() => {});
+  }, 300);
+}
 const store = {
   get: (k, d) => { try { return JSON.parse(localStorage.getItem("skd-" + k)) ?? d; } catch { return d; } },
-  set: (k, v) => localStorage.setItem("skd-" + k, JSON.stringify(v)),
+  set: (k, v) => { localStorage.setItem("skd-" + k, JSON.stringify(v)); localStorage.setItem("skd-_saved", "1"); backupSettings(); },
 };
+// page storage was emptied (e.g. by an older version's browser "private" cleanup): bring the settings back
+const hasLocal = Object.keys(localStorage).some((k) => k.startsWith("skd-"));
+if (native && hasLocal) { localStorage.setItem("skd-_saved", "1"); backupSettings(); } // keep the copy fresh
+else if (native) {
+  Ytdl.restoreSettings().then((r) => {
+    const o = r?.data ? JSON.parse(r.data) : {};
+    if (!Object.keys(o).length) return;
+    for (const [k, v] of Object.entries(o)) if (k.startsWith("skd-")) localStorage.setItem(k, v);
+    localStorage.setItem("skd-_saved", "1");
+    location.reload();
+  }).catch(() => {});
+}
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const size = (b) => (b > 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1024)) + " KB");
 function toast(msg, ms = 4000) {
@@ -300,6 +326,11 @@ $("#open-settings").onclick = () => {
   $("#settings").hidden = false;
 };
 $("#close-settings").onclick = () => { $("#settings").hidden = true; applyTheme(); };
+// choices are kept as soon as they are picked (no need to press Save)
+$("#save-mode").addEventListener("change", () => store.set("saveMode", $("#save-mode").value));
+$("#dl-tor").addEventListener("change", () => store.set("dlTor", $("#dl-tor").checked));
+$("#theme").addEventListener("change", () => { store.set("theme", $("#theme").value); applyTheme(); });
+$("#accent").addEventListener("change", () => { store.set("accent", $("#accent").value); applyTheme(); });
 $("#save-settings").onclick = async () => {
   store.set("saveMode", $("#save-mode").value);
   store.set("dlTor", $("#dl-tor").checked);

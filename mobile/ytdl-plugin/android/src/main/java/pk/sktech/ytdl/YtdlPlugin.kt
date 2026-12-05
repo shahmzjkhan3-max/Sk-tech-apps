@@ -258,6 +258,21 @@ class YtdlPlugin : Plugin() {
 
     private class CancelledEdit : Exception()
 
+    // ---------- app settings copy (survives any clearing of the page storage) ----------
+    @PluginMethod
+    fun backupSettings(call: PluginCall) {
+        val data = call.getString("data") ?: "{}"
+        if (data.length > 2_000_000) { call.reject("too big"); return }
+        context.getSharedPreferences("sk_app_settings", android.content.Context.MODE_PRIVATE).edit().putString("data", data).apply()
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun restoreSettings(call: PluginCall) {
+        val data = context.getSharedPreferences("sk_app_settings", android.content.Context.MODE_PRIVATE).getString("data", null)
+        call.resolve(JSObject().put("data", data))
+    }
+
     // ---------- engine ----------
     @Synchronized
     private fun ensureReady() {
