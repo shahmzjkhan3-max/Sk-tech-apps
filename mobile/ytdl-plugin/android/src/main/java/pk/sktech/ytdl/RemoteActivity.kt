@@ -232,7 +232,40 @@ class RemoteActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         screen = ScreenView(this)
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        root.addView(screen, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        // touchpad panel below the picture: move the mouse from outside the screen, Left / Right buttons
+        val pad = PadArea(this)
+        fun mouseButton(label: String, onTouch: (Boolean) -> Unit) = Button(this).apply {
+            text = label; textSize = 13f; setTextColor(Color.WHITE); isAllCaps = false
+            background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Color.parseColor("#334155")) }
+            setOnTouchListener { v, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { v.isPressed = true; v.alpha = 0.6f; onTouch(true) }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { v.isPressed = false; v.alpha = 1f; onTouch(false) }
+                }
+                true
+            }
+        }
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(mouseButton("Left\n(hold = drag)") { down -> screen.leftButton(down) },
+                LinearLayout.LayoutParams(dp(92), 0, 1f).apply { setMargins(dp(6), dp(4), dp(4), dp(3)) })
+            addView(mouseButton("Right") { down -> if (down) screen.clickAtCursor("right", 1) },
+                LinearLayout.LayoutParams(dp(92), 0, 1f).apply { setMargins(dp(6), dp(3), dp(4), dp(4)) })
+        }
+        val padPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.parseColor("#0f172a"))
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            addView(pad, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+            addView(buttons, LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT))
+        }
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(screen, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(padPanel, LinearLayout.LayoutParams(MATCH_PARENT, dp(if (resources.configuration.orientation == 2) 110 else 150)))
+        }
+        root.addView(column, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        fun applyPadMode(on: Boolean) { screen.padMode = on; padPanel.visibility = if (on) View.VISIBLE else View.GONE; screen.invalidate() }
+        applyPadMode(prefs.getBoolean("touchpad", false))
 
         // invisible text box that receives the phone keyboard
         val kb = EditText(this).apply {
@@ -283,6 +316,13 @@ class RemoteActivity : Activity() {
         bar.addView(chip("⌨ Keyboard") {
             kb.requestFocus()
             (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(kb, InputMethodManager.SHOW_IMPLICIT)
+        })
+        bar.addView(chip(if (prefs.getBoolean("touchpad", false)) "🖱 Touchpad: On" else "👆 Touch: Direct") {
+            val on = !screen.padMode
+            prefs.edit().putBoolean("touchpad", on).apply()
+            applyPadMode(on)
+            (it as Button).text = if (on) "🖱 Touchpad: On" else "👆 Touch: Direct"
+            toast(if (on) "🖱 Touchpad: slide a finger to move the mouse, tap to click" else "👆 Direct: tap where you want to click")
         })
         bar.addView(chip("Keys") { keysBar.visibility = if (keysBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE })
         if (c.monitors > 1) bar.addView(chip("🖥 Screen 1/${c.monitors}") {
@@ -394,8 +434,11 @@ class RemoteActivity : Activity() {
 
     private fun gestureHelp() {
         dlg().setTitle("How to control").setMessage(
-            "• Tap = click\n• Double-tap = double-click\n• Long-press = right-click\n" +
-                "• Drag with one finger = hold the mouse button and move (select, move windows)\n" +
+            "👆 Direct mode:\n• Tap = click\n• Double-tap = double-click\n• Long-press = right-click\n" +
+                "• Drag with one finger = hold the mouse button and move (select, move windows)\n\n" +
+                "🖱 Touchpad mode (button in the bar):\n• Slide one finger (on the picture or the pad below it) = move the mouse\n" +
+                "• Tap = click where the mouse is; double-tap = double-click\n• Long-press, then slide = drag / select text\n" +
+                "• Left (hold) + slide on the pad = drag; Right = right-click\n\n" +
                 "• Two fingers up/down = scroll\n• Pinch = zoom in/out; with zoom, two fingers move the picture\n" +
                 "• ⌨ Keyboard = type on the computer; Keys = Ctrl+C, Ctrl+V, arrows, Esc, Alt+Tab…\n• ☰ shows/hides the bar"
         ).setPositiveButton("OK", null).show()
@@ -418,6 +461,68 @@ class RemoteActivity : Activity() {
         private var lastMid = floatArrayOf(0f, 0f)
         private var scrollAcc = 0f
         private var lastMove = 0L
+
+        // ---- touchpad mode: our own mouse position (0..1), moved by sliding a finger
+        var padMode = false
+        private var cx = 0.5
+        private var cy = 0.5
+        private var held = false // left button held (Left button or long-press drag)
+        private val cursorPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        fun nudge(dxPx: Float, dyPx: Float, force: Boolean = false) {
+            val b = bmp ?: return
+            val (s, _, _) = layout() ?: return
+            val speed = 1.5f
+            cx = (cx + dxPx * speed / (b.width * s)).coerceIn(0.0, 1.0)
+            cy = (cy + dyPx * speed / (b.height * s)).coerceIn(0.0, 1.0)
+            invalidate()
+            val now = System.currentTimeMillis()
+            if (force || now - lastMove > 20) { lastMove = now; atCursor("move") }
+        }
+        private fun atCursor(t: String, extra: JSONObject.() -> Unit = {}) =
+            send(JSONObject().put("t", t).put("x", cx).put("y", cy).apply(extra))
+        fun clickAtCursor(b: String, n: Int) = atCursor("tap") { put("b", b); put("n", n) }
+        fun leftButton(down: Boolean) {
+            if (down == held) return
+            held = down; invalidate()
+            if (down) performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            atCursor(if (down) "down" else "up") { put("b", "left") }
+        }
+
+        /** One-finger touchpad input; used by the picture (in touchpad mode) and by the pad below it. */
+        inner class Pad(ctx: Context, private val host: View) {
+            private var lx = 0f
+            private var ly = 0f
+            private var moving = false
+            private var lpDrag = false
+            private val slop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
+            private var sx = 0f
+            private var sy = 0f
+            private val g = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(e: MotionEvent) = true
+                override fun onSingleTapConfirmed(e: MotionEvent): Boolean { clickAtCursor("left", 1); return true }
+                override fun onDoubleTap(e: MotionEvent): Boolean { clickAtCursor("left", 2); return true }
+                override fun onLongPress(e: MotionEvent) { if (!moving && !held) { lpDrag = true; leftButton(true) } }
+            })
+            fun touch(e: MotionEvent): Boolean {
+                g.onTouchEvent(e)
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { lx = e.x; ly = e.y; sx = e.x; sy = e.y; moving = false; lpDrag = false }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (!moving && (abs(e.x - sx) > slop || abs(e.y - sy) > slop)) moving = true
+                        if (moving || lpDrag) nudge(e.x - lx, e.y - ly)
+                        lx = e.x; ly = e.y
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (moving) nudge(0f, 0f, force = true)
+                        if (lpDrag) { lpDrag = false; leftButton(false) }
+                        moving = false
+                    }
+                }
+                return true
+            }
+        }
+        private val pad = Pad(ctx, this)
 
         fun setFrame(b: Bitmap) {
             val old = bmp
@@ -447,6 +552,17 @@ class RemoteActivity : Activity() {
             val (s, x, y) = layout() ?: return
             m.reset(); m.postScale(s, s); m.postTranslate(x, y)
             canvas.drawBitmap(b, m, paint)
+            if (padMode) { // our mouse pointer
+                val px = x + (cx * b.width * s).toFloat()
+                val py = y + (cy * b.height * s).toFloat()
+                val r = dp(9).toFloat()
+                cursorPaint.style = Paint.Style.FILL
+                cursorPaint.color = if (held) Color.argb(200, 2, 132, 199) else Color.argb(90, 255, 255, 255)
+                canvas.drawCircle(px, py, r, cursorPaint)
+                cursorPaint.style = Paint.Style.STROKE; cursorPaint.strokeWidth = dp(2).toFloat()
+                cursorPaint.color = Color.BLACK; canvas.drawCircle(px, py, r + dp(1), cursorPaint)
+                cursorPaint.color = Color.WHITE; canvas.drawCircle(px, py, r, cursorPaint)
+            }
         }
 
         /** Phone point -> 0..1 position on the computer screen, or null outside the picture. */
@@ -527,11 +643,29 @@ class RemoteActivity : Activity() {
                 return true
             }
             scaler.onTouchEvent(e)
+            if (padMode) return pad.touch(e)
             gestures.onTouchEvent(e)
             if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
                 if (dragging) { mouse("up", e.x, e.y); dragging = false }
             }
             return true
+        }
+    }
+
+    /** Empty touch area below the picture that works like a laptop touchpad. */
+    inner class PadArea(ctx: Context) : View(ctx) {
+        private var padInput: ScreenView.Pad? = null
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+        override fun onDraw(canvas: Canvas) {
+            p.style = Paint.Style.FILL; p.color = Color.parseColor("#1e293b")
+            canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), dp(12).toFloat(), dp(12).toFloat(), p)
+            p.color = Color.parseColor("#64748b"); p.textSize = dp(13).toFloat()
+            canvas.drawText("🖱 Touchpad — slide to move, tap to click", width / 2f, height / 2f + dp(5), p)
+        }
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            val s = if (::screen.isInitialized) screen else return false
+            val h = padInput ?: s.Pad(context, this).also { padInput = it }
+            return h.touch(e)
         }
     }
 

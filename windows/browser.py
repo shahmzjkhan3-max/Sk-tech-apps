@@ -14,6 +14,7 @@ import os
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -937,7 +938,7 @@ class Browser(QMainWindow):
         quality = QComboBox()
         quality.addItems(["Best", "2160", "1440", "1080", "720", "480", "360"])
         afmt = QComboBox()
-        afmt.addItems(["mp3", "m4a", "opus", "wav", "flac"])
+        afmt.addItems(["mp3", "m4a", "aac", "opus", "ogg", "wav", "flac", "alac"])
         for label, w in (("What", mode), ("Video quality", quality), ("Audio format", afmt)):
             row = QHBoxLayout()
             row.addWidget(QLabel(label))
@@ -1014,6 +1015,11 @@ def local_api(path, fields=None):
         except ValueError:
             msg = None
         raise RuntimeError(msg or f"HTTP {e.code}") from None
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, ConnectionRefusedError) or "10061" in str(e.reason):
+            raise RuntimeError("SK Downloader is closed. Open SK Downloader, then open this browser again "
+                               "from its window (🌐 Browser) and press ⬇ Download.") from None
+        raise
 
 
 # ---------------------------------------------------------------- start
@@ -1031,7 +1037,8 @@ def main(argv=None):
         sock = QLocalSocket()
         sock.connectToServer(PIPE)
         if sock.waitForConnected(300):
-            sock.write((url or "").encode("utf-8"))
+            # also hand over where SK Downloader listens now (it gets a new port each time it starts)
+            sock.write(json.dumps({"link": url or "", "local": LOCAL_URL, "token": LOCAL_TOKEN}).encode("utf-8"))
             sock.flush()
             sock.waitForBytesWritten(1000)
             return 0
@@ -1048,7 +1055,16 @@ def main(argv=None):
             c = server.nextPendingConnection()
 
             def read():
+                global LOCAL_URL, LOCAL_TOKEN
                 link = bytes(c.readAll()).decode("utf-8", "ignore").strip()
+                if link.startswith("{"):
+                    try:
+                        msg = json.loads(link)
+                    except ValueError:
+                        msg = {}
+                    link = str(msg.get("link") or "")
+                    if msg.get("local") and msg.get("token"):
+                        LOCAL_URL, LOCAL_TOKEN = str(msg["local"]), str(msg["token"])
                 win.new_tab(link or None) if link else None
                 win.showNormal()
                 win.raise_()
