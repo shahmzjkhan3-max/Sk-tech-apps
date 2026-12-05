@@ -88,6 +88,8 @@ function videoArgs() {
   const subs = $("#subs").value;
   if (subs === "all") args.push("--write-subs", "--sub-langs", "all,-live_chat", "--embed-subs");
   else if (subs) args.push("--write-subs", "--write-auto-subs", "--sub-langs", subs.split(",").map((l) => `${l}.*,${l}`).join(","), "--embed-subs");
+  // show the captions by default in any player (gallery, VLC, ours)
+  if (subs) args.push(...(c === "webm" ? [] : ["--convert-subs", "srt"]), "--postprocessor-args", "EmbedSubtitle:-disposition:s:0 default");
   return args;
 }
 function audioArgs() {

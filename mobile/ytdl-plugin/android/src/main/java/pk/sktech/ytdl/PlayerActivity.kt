@@ -188,6 +188,15 @@ class PlayerActivity : Activity() {
                 for (type in listOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)) {
                     if (tracks.containsType(type) && !tracks.isTypeSupported(type)) { done("unsupported"); return }
                 }
+                // captions inside the file are not marked "show by default": turn the first one on
+                // (unless the user switched captions off), so downloaded captions just appear
+                if (!prefs.getBoolean("captionsOff", false) && tracks.containsType(C.TRACK_TYPE_TEXT) &&
+                    !tracks.isTypeSelected(C.TRACK_TYPE_TEXT)) {
+                    val g = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSupported } ?: return
+                    p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, 0)).build()
+                }
             }
 
             override fun onPlaybackStateChanged(state: Int) {
