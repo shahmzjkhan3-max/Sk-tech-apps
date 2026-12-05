@@ -379,8 +379,12 @@ class Session:
     def __init__(self, ch, name, pub_hex, addr):
         self.ch, self.name, self.pub_hex, self.addr = ch, name, pub_hex, addr
         self.alive = True
-        self.ack = threading.Event()
-        self.ack.set()
+        # up to `window` pictures may be on the way at once: the phone acks each one; with more than
+        # one in flight the next picture is already travelling while the phone shows the last (less lag)
+        self.cv = threading.Condition()
+        self.inflight = 0
+        self.window = 3
+        self.last_input = 0.0
         self.monitor = 1
         self.max_width = 1600
         self.quality = 60
@@ -390,7 +394,8 @@ class Session:
 
     def close(self):
         self.alive = False
-        self.ack.set()
+        with self.cv:
+            self.cv.notify_all()
         try:
             self.ch.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -558,17 +563,20 @@ class RemoteServer:
         last = None
         try:
             while s.alive:
-                if not s.ack.wait(5):
-                    continue  # the phone has not shown the last picture yet
+                with s.cv:
+                    if not s.cv.wait_for(lambda: s.inflight < s.window or not s.alive, 5):
+                        s.inflight -= 1  # an answer got lost: don't stall forever
+                        continue
                 if not s.alive:
                     break
                 shot = grabber.grab(s.monitor, s.max_width, s.quality, None if s.force else last)
-                if shot is None:
-                    time.sleep(1 / 15)
+                if shot is None:  # nothing changed: look again soon (sooner while the phone is being used)
+                    time.sleep(1 / 40 if time.monotonic() - s.last_input < 3 else 1 / 12)
                     continue
                 jpeg, last, s.rect = shot
                 s.force = False
-                s.ack.clear()
+                with s.cv:
+                    s.inflight += 1
                 s.ch.send(T_JPEG, jpeg)
         except Exception as e:  # noqa: BLE001
             if s.alive:
@@ -605,8 +613,11 @@ class RemoteServer:
             m = s.ch.recv_json()
             t = m.get("t")
             if t == "ack":
-                s.ack.set()
+                with s.cv:
+                    s.inflight = max(0, s.inflight - 1)
+                    s.cv.notify()
                 continue
+            s.last_input = time.monotonic()
             if t == "bye":
                 break
             if t == "audio":
@@ -705,7 +716,7 @@ class _MssGrabber:
         key = (zlib.crc32(shot.raw), cur, monitor, max_width, quality)
         if key == last_key:
             return None
-        img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+        img = Image.frombuffer("RGB", shot.size, shot.bgra, "raw", "BGRX", 0, 1)
         if cur and m["left"] <= cur[0] < m["left"] + m["width"] and m["top"] <= cur[1] < m["top"] + m["height"]:
             x, y = cur[0] - m["left"], cur[1] - m["top"]
             s = max(1, m["width"] // 1200)
@@ -713,7 +724,7 @@ class _MssGrabber:
                      (x + 8 * s, y + 12 * s), (x + 14 * s, y + 12 * s)]
             ImageDraw.Draw(img).polygon(arrow, fill="white", outline="black")
         if img.width > max_width:
-            img = img.resize((max_width, round(img.height * max_width / img.width)), Image.BILINEAR)
+            img = img.resize((max_width, round(img.height * max_width / img.width)), Image.BILINEAR, reducing_gap=2.0)
         buf = io.BytesIO()
         img.save(buf, "JPEG", quality=quality)
         return buf.getvalue(), key, (m["left"], m["top"], m["width"], m["height"])

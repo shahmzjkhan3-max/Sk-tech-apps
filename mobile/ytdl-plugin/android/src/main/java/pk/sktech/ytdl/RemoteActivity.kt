@@ -214,10 +214,15 @@ class RemoteActivity : Activity() {
     }
 
     // =============================================================== the screen viewer
-    private fun quality(): Int = prefs.getInt("quality", 1)
+    // 0 = Auto (default), 1 = Fastest, 2 = Fast, 3 = Balanced, 4 = Sharp
+    private fun quality(): Int = prefs.getInt("quality2", 0)
 
     private fun sendView() {
-        val (w, q) = when (quality()) { 0 -> 1280 to 45; 2 -> 2560 to 80; else -> 1600 to 60 }
+        val internet = conn?.viaInternet == true
+        val (w, q) = when (quality()) {
+            1 -> 960 to 35; 2 -> 1280 to 45; 3 -> 1600 to 60; 4 -> 2560 to 80
+            else -> if (internet) 1100 to 40 else 1440 to 55 // Auto: lighter through the internet
+        }
         send(JSONObject().put("t", "view").put("monitor", monitor).put("w", w).put("q", q))
     }
 
@@ -359,9 +364,9 @@ class RemoteActivity : Activity() {
                 while (viewing && conn === c) {
                     val p = c.recv()
                     if (p[0].toInt() == RemoteClient.T_JPEG) {
+                        send(JSONObject().put("t", "ack")) // at once: the computer starts the next picture meanwhile
                         val bmp = BitmapFactory.decodeByteArray(p, 1, p.size - 1, opts)
                         if (bmp != null) main.post { if (conn === c) screen.setFrame(bmp) }
-                        send(JSONObject().put("t", "ack"))
                     } else if (p[0].toInt() == RemoteClient.T_AUDIO) {
                         if (soundOn) {
                             if (sound.size > 12) sound.clear() // fell behind: skip ahead, keep it live
@@ -426,9 +431,10 @@ class RemoteActivity : Activity() {
     }
 
     private fun qualityDialog() {
-        val names = arrayOf("⚡ Fast (slow internet)", "⚖ Balanced", "🔍 Sharp (fast Wi-Fi)")
-        dlg().setTitle("Picture quality").setSingleChoiceItems(names, quality()) { d, i ->
-            prefs.edit().putInt("quality", i).apply(); sendView(); d.dismiss()
+        val names = arrayOf("🚀 Auto (recommended — less lag)", "⚡⚡ Fastest (least lag, softer picture)",
+            "⚡ Fast (slow internet)", "⚖ Balanced", "🔍 Sharp (fast Wi-Fi only)")
+        dlg().setTitle("Picture quality / speed").setSingleChoiceItems(names, quality()) { d, i ->
+            prefs.edit().putInt("quality2", i).apply(); sendView(); d.dismiss()
         }.show()
     }
 
