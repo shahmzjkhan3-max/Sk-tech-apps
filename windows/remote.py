@@ -383,7 +383,7 @@ class Session:
         # one in flight the next picture is already travelling while the phone shows the last (less lag)
         self.cv = threading.Condition()
         self.inflight = 0
-        self.window = 3
+        self.window = 6
         self.last_input = 0.0
         self.monitor = 1
         self.max_width = 1600
@@ -571,7 +571,7 @@ class RemoteServer:
                     break
                 shot = grabber.grab(s.monitor, s.max_width, s.quality, None if s.force else last)
                 if shot is None:  # nothing changed: look again soon (sooner while the phone is being used)
-                    time.sleep(1 / 40 if time.monotonic() - s.last_input < 3 else 1 / 12)
+                    time.sleep(1 / 90 if time.monotonic() - s.last_input < 4 else 1 / 12)
                     continue
                 jpeg, last, s.rect = shot
                 s.force = False
@@ -726,7 +726,7 @@ class _MssGrabber:
         if img.width > max_width:
             img = img.resize((max_width, round(img.height * max_width / img.width)), Image.BILINEAR, reducing_gap=2.0)
         buf = io.BytesIO()
-        img.save(buf, "JPEG", quality=quality)
+        img.save(buf, "JPEG", quality=quality, optimize=False, subsampling=2)
         return buf.getvalue(), key, (m["left"], m["top"], m["width"], m["height"])
 
 

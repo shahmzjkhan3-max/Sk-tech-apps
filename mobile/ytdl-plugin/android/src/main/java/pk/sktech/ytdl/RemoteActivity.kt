@@ -483,7 +483,7 @@ class RemoteActivity : Activity() {
             cy = (cy + dyPx * speed / (b.height * s)).coerceIn(0.0, 1.0)
             invalidate()
             val now = System.currentTimeMillis()
-            if (force || now - lastMove > 20) { lastMove = now; atCursor("move") }
+            if (force || now - lastMove > 12) { lastMove = now; atCursor("move") }
         }
         private fun atCursor(t: String, extra: JSONObject.() -> Unit = {}) =
             send(JSONObject().put("t", t).put("x", cx).put("y", cy).apply(extra))
@@ -599,7 +599,7 @@ class RemoteActivity : Activity() {
                 if (multi || scaling || e2.pointerCount > 1) return false
                 if (!dragging && e1 != null) { dragging = true; mouse("down", e1.x, e1.y) }
                 val now = System.currentTimeMillis()
-                if (now - lastMove > 25) { lastMove = now; mouse("move", e2.x, e2.y) }
+                if (now - lastMove > 14) { lastMove = now; mouse("move", e2.x, e2.y) }
                 return true
             }
         })
