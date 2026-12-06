@@ -42,6 +42,7 @@ class CallActivity : Activity(), CallUi {
     private val acct by lazy { SkAccount(this) }
     private val mgr by lazy { CallManager.get(this) }
     private val gc by lazy { GroupCall.get() }
+    private val vm by lazy { VoiceMsg(this) }
     private var gcList: LinearLayout? = null
     private val main = Handler(Looper.getMainLooper())
     private val net = Executors.newSingleThreadExecutor()
@@ -102,8 +103,11 @@ class CallActivity : Activity(), CallUi {
         root.addView(sw, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
 
         root.addView(card("👥  Group call (2–8 bande ek saath)", if (gc.inGroup) "Jaari: ${gc.groupName} — tap karke khole" else "Ek group code se sab milkar baat karein") { groupCallScreen() })
+        val unread = vm.unplayedCount()
+        root.addView(card("🎤  Voice messages" + if (unread > 0) "  ($unread nayi)" else "", "Sunein · ek ya kai logon ko bhejein") { voiceInbox() })
 
         root.addView(tv("Contacts", 16f, bold = true).apply { setPadding(0, dp(14), 0, dp(6)) })
+        root.addView(card("🎤  Voice message (kai logon ko)", "Ek baar record karke kai contacts ko bhejein") { voiceToMany() })
         root.addView(card("➕  Contact add karein", "Us banday ki SK ID likhein") { addContact() })
         val contacts = loadContacts()
         if (contacts.isEmpty())
@@ -114,6 +118,8 @@ class CallActivity : Activity(), CallUi {
         setContentView(sv)
         // admin may have blocked this account (or not activated it yet) — check quietly in the background
         net.execute { if (!acct.myActive()) main.post { lockedScreen("Aapka account abhi active nahi (owner ne pending/block rakha hai). Owner se activate karwayein.") } }
+        // pull any voice messages waiting in the relay mailbox (offline-safe delivery)
+        pollInbox()
     }
 
     // ============================================================== group call
@@ -339,14 +345,115 @@ class CallActivity : Activity(), CallUi {
 
     private fun contactMenu(c: Contact) {
         dlg().setTitle(c.name.ifBlank { c.handle })
-            .setItems(arrayOf("📞  Voice call", "🎥  Video call", "💬  Message", "🗑  Remove")) { _, i ->
+            .setItems(arrayOf("📞  Voice call", "🎥  Video call", "💬  Message", "🎤  Voice message bhejein", "🗑  Remove")) { _, i ->
                 when (i) {
                     0 -> { pendingVideo = false; startCall(c) }
                     1 -> { pendingVideo = true; startCall(c) }
                     2 -> { pendingVideo = false; startCall(c) }
-                    3 -> { saveContacts(loadContacts().filter { it.handle != c.handle }); listScreen() }
+                    3 -> recordAndSend(listOf(c))
+                    4 -> { saveContacts(loadContacts().filter { it.handle != c.handle }); listScreen() }
                 }
             }.setNegativeButton("Cancel", null).show()
+    }
+
+    // ============================================================== voice messages
+    /** Pick several contacts, then record one note and send it to each (offline-safe mailbox). */
+    private fun voiceToMany() {
+        val all = loadContacts()
+        if (all.isEmpty()) { toast("Pehle contact add karein"); return }
+        val labels = all.map { it.name.ifBlank { it.handle } }.toTypedArray()
+        val picked = BooleanArray(all.size)
+        dlg().setTitle("Voice message — kin ko bhejein?")
+            .setMultiChoiceItems(labels, picked) { _, which, isC -> picked[which] = isC }
+            .setPositiveButton("Aage") { _, _ ->
+                val targets = all.filterIndexed { idx, _ -> picked[idx] }
+                if (targets.isEmpty()) { toast("Kam az kam ek banda chunein"); return@setPositiveButton }
+                recordAndSend(targets)
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    /** Record a voice note then encrypt + deposit it to each target's mailbox. */
+    private fun recordAndSend(targets: List<Contact>) {
+        if (!ensureMicPermission()) { toast("Voice message ke liye microphone permission chahiye"); return }
+        if (!vm.startRecord()) { toast("Recording shuru na ho saki"); return }
+        val who = if (targets.size == 1) (targets[0].name.ifBlank { targets[0].handle }) else "${targets.size} log"
+        val status = tv("● Rec  0s", 18f, Color.parseColor("#f87171"), bold = true)
+        val ticker = object : Runnable { override fun run() {
+            if (vm.isRecording) { status.text = "● Rec  ${vm.recordingSeconds}s"; main.postDelayed(this, 500) }
+        } }
+        main.post(ticker)
+        dlg().setTitle("🎤 $who ko voice message")
+            .setView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(16), dp(24), dp(4))
+                addView(status); addView(tv("Bolna shuru karein. ‘Bhejein’ dabayen jab ho jaye (max ${VoiceMsg.MAX_SECONDS}s).", 13f, Color.LTGRAY).apply { setPadding(0, dp(8), 0, 0) }) })
+            .setCancelable(false)
+            .setPositiveButton("Bhejein") { _, _ ->
+                val bytes = vm.stopRecord()
+                if (bytes == null) { toast("Recording buhat chhoti thi"); return@setPositiveButton }
+                sendVoice(targets, bytes)
+            }
+            .setNegativeButton("Radd") { _, _ -> vm.cancelRecord() }.show()
+    }
+
+    private fun sendVoice(targets: List<Contact>, bytes: ByteArray) {
+        showBusy("Bhej rahe hain…")
+        net.execute {
+            var ok = 0; var failNoKey = 0; var fail = 0
+            for (c in targets) {
+                val pub = acct.lookup(c.handle)?.pub?.ifBlank { c.pub } ?: c.pub
+                if (pub.length != 130) { failNoKey++; continue }
+                val sealed = client.sealTo(pub, bytes)
+                if (sealed == null) { fail++; continue }
+                val b64 = android.util.Base64.encodeToString(sealed, android.util.Base64.NO_WRAP)
+                if (b64.length > 200000) { fail++; continue }
+                val r = acct.deposit(c.handle, b64)
+                if (r.ok) ok++ else fail++
+            }
+            main.post {
+                hideBusy()
+                val msg = buildString {
+                    if (ok > 0) append("$ok ko bhej diya. ")
+                    if (failNoKey > 0) append("$failNoKey abhi tak online nahi hue (un ka key nahi mila). ")
+                    if (fail > 0) append("$fail nakaam.")
+                }
+                toast(msg.ifBlank { "Nahi bhej saka" })
+            }
+        }
+    }
+
+    private fun voiceInbox() {
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
+        root.addView(tv("🎤 Voice messages", 22f, bold = true))
+        root.addView(bigBtn("⟳ Naye messages check karein", "#334155") { pollInbox { voiceInbox() } }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(8); bottomMargin = dp(8) })
+        root.addView(bigBtn("← Wapis", "#334155") { listScreen() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        val notes = vm.list()
+        if (notes.length() == 0) root.addView(tv("Abhi koi voice message nahi.", 14f, Color.LTGRAY))
+        for (i in notes.length() - 1 downTo 0) {
+            val n = notes.getJSONObject(i)
+            val id = n.optString("id"); val from = n.optString("from"); val played = n.optBoolean("played")
+            val row = card("${if (played) "🎧" else "🔵"}  ${from}", "Tap: sunein · der tak dabayen: delete") {
+                vm.play(id) { main.post { toast("Khatam") } }; toast("Chal raha hai…")
+            }
+            row.setOnLongClickListener { vm.delete(id); voiceInbox(); true }
+            root.addView(row)
+        }
+        setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    /** Fetch the relay mailbox, decrypt each note to a local file, then run onDone on the main thread. */
+    private fun pollInbox(onDone: (() -> Unit)? = null) {
+        net.execute {
+            val arr = acct.inbox()
+            var got = 0
+            if (arr != null) for (i in 0 until arr.length()) {
+                val m = arr.getJSONObject(i)
+                try {
+                    val data = android.util.Base64.decode(m.optString("blob"), android.util.Base64.NO_WRAP)
+                    val plain = client.openFrom(data)
+                    if (plain != null) { vm.saveIncoming(m.optString("from", "?"), plain); got++ }
+                } catch (e: Exception) {}
+            }
+            main.post { if (got > 0) toast("$got nayi voice message aayi"); onDone?.invoke() }
+        }
     }
 
     // ============================================================== dialling

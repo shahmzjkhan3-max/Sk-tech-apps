@@ -81,6 +81,35 @@ class RemoteClient(private val ctx: Context) {
     /** This phone's public key as the 130-hex uncompressed point that a contact pins (expectPub). */
     fun myPubHex(): String = hex(encode(identity.public))
 
+    /**
+     * Encrypt a payload so that ONLY the holder of recipientPubHex's private key can open it
+     * (ECIES over our P-256 identity curve). A fresh ephemeral key is used each time, so even if one
+     * message were ever cracked the others stay safe. Output = ephPub(65) + nonce(12) + AES-GCM.
+     * Used for offline voice notes: the relay stores only this ciphertext and never a key.
+     */
+    fun sealTo(recipientPubHex: String, plain: ByteArray): ByteArray? = try {
+        val params = (identity.public as ECPublicKey).params
+        val rpub = decode(hex(recipientPubHex), params)
+        val eph = genKey()
+        val k = MessageDigest.getInstance("SHA-256").digest(dh(eph.private, rpub) + "SKR1-vmsg".toByteArray())
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(k, "AES"), GCMParameterSpec(128, iv))
+        encode(eph.public) + iv + c.doFinal(plain)
+    } catch (e: Exception) { null }
+
+    /** Open a payload sealed to THIS phone's public key with sealTo(). Null if it is not for us or corrupt. */
+    fun openFrom(data: ByteArray): ByteArray? = try {
+        if (data.size < 65 + 12 + 16) null else {
+            val params = (identity.public as ECPublicKey).params
+            val ephPub = decode(data.copyOfRange(0, 65), params)
+            val k = MessageDigest.getInstance("SHA-256").digest(dh(identity.private, ephPub) + "SKR1-vmsg".toByteArray())
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, SecretKeySpec(k, "AES"), GCMParameterSpec(128, data, 65, 12))
+            c.doFinal(data, 77, data.size - 77)
+        }
+    } catch (e: Exception) { null }
+
     private fun loadIdentity(): KeyPair? = try {
         val f = File(dir, "identity")
         val j = JSONObject(f.readText())

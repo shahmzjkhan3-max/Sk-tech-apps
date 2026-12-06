@@ -118,6 +118,23 @@ class SkAccount(private val ctx: Context) {
         return update(JSONObject().put("name", name))
     }
 
+    // ---------- voice-note mailbox ----------
+    /** Leave an already-encrypted (base64) voice note in a contact's relay mailbox. */
+    fun deposit(toHandle: String, blobB64: String): Result {
+        val r = post(toHandle.lowercase(), JSONObject().put("op", "deposit").put("from", handle()).put("blob", blobB64))
+            ?: return Result(false, "net")
+        return if (r.optBoolean("ok", false)) Result(true) else Result(false, r.optString("reason", "bad"))
+    }
+
+    /** Fetch (and clear from the relay) my voice-note inbox. Each item: {from, blob(base64), ts}. */
+    fun inbox(): JSONArray? {
+        val h = handle(); val ver = prefs.getString("ver", null) ?: return null
+        if (h.isEmpty()) return null
+        val r = post(h, JSONObject().put("op", "inbox").put("verifier", ver)) ?: return null
+        if (!r.optBoolean("ok", false)) return null
+        return r.optJSONArray("msgs") ?: JSONArray()
+    }
+
     private fun update(fields: JSONObject): Boolean {
         val h = handle(); val ver = prefs.getString("ver", null) ?: return false
         if (h.isEmpty()) return false

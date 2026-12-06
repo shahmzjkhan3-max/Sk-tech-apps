@@ -195,6 +195,33 @@ export class Acct {
       return Response.json({ ok: true, active: !!rec.active });
     }
 
+    // ---------- voice-note mailbox (store-and-forward, so a note reaches a phone that is offline) ----------
+    // The blob is ALREADY end-to-end encrypted to the recipient's public key on the sender's phone,
+    // so the relay only ever stores ciphertext and can never open a note. Notes are deleted the
+    // moment the recipient fetches them. Small and capped so the mailbox can't be used to flood.
+    if (op === "deposit") {
+      if (!rec) return Response.json({ ok: false, reason: "notfound" });
+      if (!rec.active) return Response.json({ ok: false, reason: "inactive" });
+      const from = (typeof body.from === "string" ? body.from : "").toLowerCase();
+      const blob = typeof body.blob === "string" ? body.blob : "";
+      if (!HANDLE.test(from) || blob.length < 24 || blob.length > 200000) return Response.json({ ok: false, reason: "bad" }, { status: 400 });
+      const existing = await this.ctx.storage.list({ prefix: "m:" + handle + ":" });
+      if (existing.size >= 40) { const oldest = existing.keys().next().value; if (oldest) await this.ctx.storage.delete(oldest); }
+      const id = Date.now().toString().padStart(14, "0") + "-" + Math.random().toString(16).slice(2, 10);
+      await this.ctx.storage.put("m:" + handle + ":" + id, { from, blob, ts: Date.now() });
+      return Response.json({ ok: true });
+    }
+
+    if (op === "inbox") {
+      if (!rec) return Response.json({ ok: false, reason: "notfound" });
+      if (await sha256(body.verifier || "") !== rec.vh) return Response.json({ ok: false, reason: "badpass" });
+      const map = await this.ctx.storage.list({ prefix: "m:" + handle + ":" });
+      const msgs = [], keys = [];
+      for (const [k, v] of map) { msgs.push({ from: v.from, blob: v.blob, ts: v.ts }); keys.push(k); }
+      for (const k of keys) await this.ctx.storage.delete(k);
+      return Response.json({ ok: true, msgs });
+    }
+
     return Response.json({ ok: false, reason: "badop" }, { status: 400 });
   }
 

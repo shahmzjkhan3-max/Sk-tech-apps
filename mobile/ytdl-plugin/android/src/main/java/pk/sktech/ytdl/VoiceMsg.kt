@@ -1,0 +1,119 @@
+package pk.sktech.ytdl
+
+import android.content.Context
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.os.Build
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * 🎤 SK voice messages — record a short clip and send it to one person or several at once, even when
+ * they are offline. The clip is encrypted on this phone to each recipient's public key (see
+ * RemoteClient.sealTo) and left in their relay mailbox; only their phone can open it. Nothing is
+ * stored in the clear anywhere, and the relay deletes a note the moment it is delivered.
+ *
+ * This class only records to / plays from local files and keeps a small on-phone list of the notes
+ * that have arrived. Encryption and relay I/O live in RemoteClient + SkAccount.
+ */
+class VoiceMsg(private val ctx: Context) {
+    private val dir = File(ctx.filesDir, "voicemsgs").apply { mkdirs() }
+    private val prefs = ctx.getSharedPreferences("sk_voicemsgs", Context.MODE_PRIVATE)
+    private var rec: MediaRecorder? = null
+    private var recFile: File? = null
+    private var recStart = 0L
+    private var player: MediaPlayer? = null
+
+    companion object { const val MAX_SECONDS = 60 }
+
+    // ---------------------------------------------------------------- record
+    fun startRecord(): Boolean {
+        stopRecord()
+        return try {
+            val f = File(dir, "out_${System.currentTimeMillis()}.m4a")
+            @Suppress("DEPRECATION")
+            val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(ctx) else MediaRecorder()
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setAudioChannels(1)
+            r.setAudioSamplingRate(16000)
+            r.setAudioEncodingBitRate(24000)       // ~3 KB/s → a 30 s note is ~90 KB
+            r.setMaxDuration(MAX_SECONDS * 1000)
+            r.setOutputFile(f.absolutePath)
+            r.prepare(); r.start()
+            rec = r; recFile = f; recStart = System.currentTimeMillis()
+            true
+        } catch (e: Exception) { cleanupRec(); false }
+    }
+
+    val recordingSeconds: Int get() = if (recStart == 0L) 0 else ((System.currentTimeMillis() - recStart) / 1000).toInt()
+    val isRecording: Boolean get() = rec != null
+
+    /** Stop and return the recorded bytes (or null if it failed / was too short). */
+    fun stopRecord(): ByteArray? {
+        val r = rec ?: return null
+        val f = recFile
+        return try {
+            r.stop(); r.release(); rec = null
+            val bytes = f?.readBytes()
+            f?.delete(); recFile = null; recStart = 0L
+            if (bytes != null && bytes.size > 500) bytes else null
+        } catch (e: Exception) { cleanupRec(); null }
+    }
+
+    fun cancelRecord() { cleanupRec() }
+
+    private fun cleanupRec() {
+        try { rec?.release() } catch (e: Exception) {}
+        rec = null
+        try { recFile?.delete() } catch (e: Exception) {}
+        recFile = null; recStart = 0L
+    }
+
+    // ---------------------------------------------------------------- inbox store
+    /** Save a decrypted incoming note; returns its local id. */
+    fun saveIncoming(from: String, bytes: ByteArray): String {
+        val id = "in_" + System.currentTimeMillis() + "_" + (Math.random() * 1e6).toInt()
+        File(dir, "$id.m4a").writeBytes(bytes)
+        val arr = list()
+        arr.put(JSONObject().put("id", id).put("from", from).put("ts", System.currentTimeMillis()).put("played", false))
+        save(arr)
+        return id
+    }
+
+    fun list(): JSONArray = try { JSONArray(prefs.getString("list", "[]")) } catch (e: Exception) { JSONArray() }
+    fun unplayedCount(): Int { val a = list(); var n = 0; for (i in 0 until a.length()) if (!a.getJSONObject(i).optBoolean("played")) n++; return n }
+    fun fileFor(id: String): File = File(dir, "$id.m4a")
+
+    fun markPlayed(id: String) {
+        val a = list()
+        for (i in 0 until a.length()) if (a.getJSONObject(i).optString("id") == id) a.getJSONObject(i).put("played", true)
+        save(a)
+    }
+
+    fun delete(id: String) {
+        try { fileFor(id).delete() } catch (e: Exception) {}
+        val a = list(); val out = JSONArray()
+        for (i in 0 until a.length()) if (a.getJSONObject(i).optString("id") != id) out.put(a.getJSONObject(i))
+        save(out)
+    }
+
+    private fun save(a: JSONArray) = prefs.edit().putString("list", a.toString()).apply()
+
+    // ---------------------------------------------------------------- playback
+    fun play(id: String, onDone: () -> Unit) {
+        stopPlay()
+        try {
+            val p = MediaPlayer()
+            p.setDataSource(fileFor(id).absolutePath)
+            p.setOnCompletionListener { stopPlay(); onDone() }
+            p.prepare(); p.start()
+            player = p
+            markPlayed(id)
+        } catch (e: Exception) { onDone() }
+    }
+
+    fun stopPlay() { try { player?.stop(); player?.release() } catch (e: Exception) {}; player = null }
+}
