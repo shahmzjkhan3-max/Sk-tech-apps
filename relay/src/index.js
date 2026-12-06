@@ -19,7 +19,7 @@ export default {
     const parts = url.pathname.split("/").filter(Boolean);
     if (parts.length === 0 || parts[0] === "health") return new Response("SK relay ok");
     const [kind, id, ch] = parts;
-    if (!["h", "p", "a", "s"].includes(kind) || !ID.test(id || "")) return new Response("Not found", { status: 404 });
+    if (!["h", "p", "a", "s", "g"].includes(kind) || !ID.test(id || "")) return new Response("Not found", { status: 404 });
     if (kind === "a" && !CH.test(ch || "")) return new Response("Not found", { status: 404 });
     if (kind !== "s" && req.headers.get("Upgrade") !== "websocket") return new Response("WebSocket only", { status: 426 });
     return env.ROOM.get(env.ROOM.idFromName(id)).fetch(req);
@@ -77,6 +77,15 @@ export class Room {
       return new Response(null, { status: 101, webSocket: client });
     }
 
+    // group broadcast (SK Find Me live location): every socket in the room gets everyone else's
+    // messages. The room id and the payloads are derived from the group's email+password and are
+    // end-to-end encrypted, so the relay only ever sees noise and cannot tell who the group is.
+    if (kind === "g") {
+      if (this.ctx.getWebSockets("grp").length >= 24) return new Response("Busy", { status: 429 });
+      const { client } = this.accept(["grp"]);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
     if (kind === "a") {
       if (!(await this.checkKey(url))) return new Response("Wrong key", { status: 403 });
       const phone = this.ctx.getWebSockets("p:" + ch)[0];
@@ -97,6 +106,10 @@ export class Room {
   }
 
   webSocketMessage(ws, msg) {
+    if (this.ctx.getTags(ws).includes("grp")) { // group member: fan out to every other member
+      for (const o of this.ctx.getWebSockets("grp")) if (o !== ws) { try { o.send(msg); } catch (e) {} }
+      return;
+    }
     if (typeof msg === "string") return; // only the computer's control line uses text (pings)
     const other = this.partner(ws);
     if (other) { try { other.send(msg); } catch (e) { try { ws.close(1011, "partner gone"); } catch (x) {} } }

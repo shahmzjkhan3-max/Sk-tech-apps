@@ -114,6 +114,13 @@ class YtdlPlugin : Plugin() {
         call.resolve()
     }
 
+    // ---------- SK Find Me: encrypted live family location ----------
+    @PluginMethod
+    fun openFind(call: PluginCall) {
+        activity.startActivity(Intent(context, FindActivity::class.java))
+        call.resolve()
+    }
+
     // ---------- host: let your OWN other phone see & control THIS phone ----------
     @PluginMethod
     fun remoteHostStatus(call: PluginCall) {

@@ -390,6 +390,10 @@ $("#t-call").onclick = async () => {
   if (!native) return toast("Install the SK Downloader app to use SK Call.");
   await Ytdl.openCall().catch((e) => toast(String(e.message || e)));
 };
+$("#t-find").onclick = async () => {
+  if (!native) return toast("Install the SK Downloader app to use SK Find Me.");
+  await Ytdl.openFind().catch((e) => toast(String(e.message || e)));
+};
 $("#t-player").onclick = async () => {
   if (!native) return toast("Install the SK Downloader app to use the player.");
   const f = await Ytdl.pickMedia().catch(() => null);

@@ -176,3 +176,22 @@ jobs:
           files: |
             out/SK-Downloader-Setup.exe
             out/SK-Downloader.apk
+
+  # Deploys the SK relay (voice/video calls, remote, and SK Find Me live location) to Cloudflare.
+  # Runs only when the relay code changes and the CLOUDFLARE_API_TOKEN repo secret is set.
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - name: Deploy relay (if token set)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "No CLOUDFLARE_API_TOKEN secret — skipping relay deploy."
+            exit 0
+          fi
+          cd relay
+          npx --yes wrangler@3 deploy
