@@ -43,6 +43,11 @@ class CallService : Service() {
                 CallManager.get(this).hangup("Ended from the notification")
                 if (!isOnline(this)) { stopSelf(); return START_NOT_STICKY }
             }
+            DECLINE -> {
+                CallManager.get(this).hangup("Declined")
+                cancelIncoming(this)
+                if (!isOnline(this)) { stopSelf(); return START_NOT_STICKY }
+            }
             else -> { // ONLINE
                 setOnline(this, true)
                 startFg("Available for calls")
@@ -112,11 +117,49 @@ class CallService : Service() {
 
     companion object {
         private const val NOTIF_ID = 4130
+        private const val INCOMING_ID = 4131
         private const val CHANNEL = "sk_call"
+        private const val INCOMING_CHANNEL = "sk_call_incoming"
         const val ONLINE = "pk.sktech.ytdl.CALL_ONLINE"
         const val OFFLINE = "pk.sktech.ytdl.CALL_OFFLINE"
         const val CALL = "pk.sktech.ytdl.CALL_ACTIVE"
         const val ENDCALL = "pk.sktech.ytdl.CALL_END"
+        const val DECLINE = "pk.sktech.ytdl.CALL_DECLINE"
+
+        /** High-priority full-screen notification so an incoming call shows + wakes the screen even when
+         *  the app is closed/backgrounded (Android blocks background startActivity, but allows this). The
+         *  ring sound itself comes from Ringer; this channel stays silent to avoid a double ring. */
+        fun postIncoming(ctx: Context, peer: String) {
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(INCOMING_CHANNEL) == null) {
+                val ch = NotificationChannel(INCOMING_CHANNEL, "Incoming calls", NotificationManager.IMPORTANCE_HIGH)
+                ch.setSound(null, null); ch.enableVibration(false)
+                ch.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                nm.createNotificationChannel(ch)
+            }
+            fun act(code: Int, extraAccept: Boolean) = PendingIntent.getActivity(ctx, code,
+                Intent(ctx, CallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra("incoming", true).putExtra("peer", peer).putExtra("accept", extraAccept),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val full = act(10, false)
+            val accept = act(11, true)
+            val decline = PendingIntent.getService(ctx, 12, Intent(ctx, CallService::class.java).setAction(DECLINE),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(ctx, INCOMING_CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(ctx)
+            b.setContentTitle("SK Call").setContentText("Incoming call — $peer")
+                .setSmallIcon(android.R.drawable.ic_menu_call)
+                .setCategory(Notification.CATEGORY_CALL)
+                .setOngoing(true).setAutoCancel(true)
+                .setContentIntent(full).setFullScreenIntent(full, true)
+                .addAction(Notification.Action.Builder(0, "Accept", accept).build())
+                .addAction(Notification.Action.Builder(0, "Decline", decline).build())
+            if (Build.VERSION.SDK_INT < 26) @Suppress("DEPRECATION") b.setPriority(Notification.PRIORITY_MAX)
+            try { nm.notify(INCOMING_ID, b.build()) } catch (e: Exception) {}
+        }
+
+        fun cancelIncoming(ctx: Context) {
+            try { (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(INCOMING_ID) } catch (e: Exception) {}
+        }
 
         private fun prefs(ctx: Context) = ctx.getSharedPreferences("sk_remote_host", Context.MODE_PRIVATE)
 

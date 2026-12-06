@@ -77,10 +77,14 @@ class CallManager private constructor() {
         val s = CallSession(ctx.applicationContext, wireOf(ch), peerName, incoming = true, mgr = this)
         session = s
         CallService.start(ctx, "Incoming call from $peerName")
+        Ringer.incoming(ctx.applicationContext)          // loud ring + vibrate (works with app closed)
+        CallService.postIncoming(ctx, peerName)          // full-screen "Call aa rahi hai" notification + Accept/Decline
         post { ui?.onRinging(peerName, true) }
         wake(ctx, peerName)
         s.run()   // blocks on this thread until the call ends
         session = null
+        Ringer.stop()
+        CallService.cancelIncoming(ctx)
         CallService.stop(ctx)
         post { ui?.onEnded(null) }
     }
@@ -91,10 +95,12 @@ class CallManager private constructor() {
         val s = CallSession(ctx.applicationContext, wire, peerName, incoming = false, mgr = this)
         session = s
         CallService.start(ctx, "Calling $peerName…")
+        Ringer.ringback(ctx.applicationContext)          // caller hears the ringback until the far phone answers
         post { ui?.onRinging(peerName, false) }
         Thread {
             s.run()
             session = null
+            Ringer.stop()
             CallService.stop(ctx)
             post { ui?.onEnded(null) }
         }.apply { isDaemon = true; start() }
@@ -180,6 +186,7 @@ class CallSession(
         const val RATE = 16000
         const val VIDEO_WINDOW = 2          // frames allowed in flight before we wait for the far phone's ack
         const val Q_MIN = 22                // worst JPEG quality on a very slow link (still readable)
+        const val Q_START = 40              // start mid so the first frames are light; adapts up on a fast link
         const val Q_MAX = 70                // best JPEG quality when the link keeps up
         val T_AUDIO = RemoteClient.T_AUDIO
         val T_JPEG = RemoteClient.T_JPEG
@@ -245,6 +252,8 @@ class CallSession(
     private fun startMedia() {
         if (accepted) return
         accepted = true
+        Ringer.stop()                        // call connected: stop the ring / ringback
+        CallService.cancelIncoming(ctx)      // clear the incoming-call notification
         mgr.beginAudio(ctx)                  // call-scoped audio routing (restored on hang up)
         mgr.setSpeaker(ctx, videoOn)         // video call → loudspeaker; voice call → earpiece
         mgr.uiConnected()
@@ -264,7 +273,7 @@ class CallSession(
         if (!accepted || videoOn) return
         videoOn = true
         mgr.setSpeaker(ctx, true)            // video call: aawaz loudspeaker/handsfree se
-        camera = CameraCapture(ctx, front, Q_MAX) { jpeg -> latestVideo = jpeg; mgr.uiLocalVideo(jpeg) }.also { it.start() }
+        camera = CameraCapture(ctx, front, Q_START) { jpeg -> latestVideo = jpeg; mgr.uiLocalVideo(jpeg) }.also { it.start() }
         sendMedia()
         videoSlots.drainPermits(); videoSlots.release(VIDEO_WINDOW)   // reset the flow-control window
         val t = Thread {
@@ -329,6 +338,8 @@ class CallSession(
     fun close() {
         if (!alive) return
         alive = false
+        try { Ringer.stop() } catch (e: Exception) {}                 // silence ring/ringback on any end
+        try { CallService.cancelIncoming(ctx) } catch (e: Exception) {}
         recordThread = null; playThread = null; videoThread = null; videoOn = false
         try { camera?.stop() } catch (e: Exception) {}
         camera = null

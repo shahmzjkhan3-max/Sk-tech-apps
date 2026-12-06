@@ -51,8 +51,9 @@ class CallActivity : Activity(), CallUi {
 
     private var chatBox: LinearLayout? = null
     private var statusView: TextView? = null
-    private var remoteVideo: ImageView? = null
-    private var localVideo: ImageView? = null
+    private var remoteVideo: ImageView? = null   // the big, full-screen view
+    private var localVideo: ImageView? = null    // the small corner PiP view
+    private var remoteBig = true                 // false after a tap: our camera goes big, the peer small
     private var busy: AlertDialog? = null
     private var pendingVideo = false
     private var startedAt = 0L
@@ -74,6 +75,11 @@ class CallActivity : Activity(), CallUi {
 
     private fun enterApp() {
         val incoming = intent?.getBooleanExtra("incoming", false) == true
+        // "Accept" tapped on the incoming-call notification → answer straight away
+        if (incoming && mgr.inCall && mgr.isIncoming && intent?.getBooleanExtra("accept", false) == true) {
+            intent?.putExtra("accept", false)
+            if (ensureMicPermission()) { mgr.accept(); callScreen(); return }
+        }
         if (incoming && mgr.inCall) ringScreen(mgr.peerName) else if (mgr.inCall) callScreen() else listScreen()
     }
 
@@ -97,7 +103,15 @@ class CallActivity : Activity(), CallUi {
 
     override fun onNewIntent(intent: android.content.Intent?) {
         super.onNewIntent(intent)
-        if (intent?.getBooleanExtra("incoming", false) == true && mgr.inCall) ringScreen(mgr.peerName)
+        val it = intent ?: return
+        setIntent(it)
+        if (it.getBooleanExtra("incoming", false) && mgr.inCall) {
+            if (mgr.isIncoming && it.getBooleanExtra("accept", false)) {
+                it.putExtra("accept", false)
+                if (ensureMicPermission()) { mgr.accept(); callScreen(); return }
+            }
+            ringScreen(mgr.peerName)
+        }
     }
 
     override fun onResume() {
@@ -725,14 +739,23 @@ class CallActivity : Activity(), CallUi {
         statusView = tv(if (mgr.isIncoming) "Connecting…" else "Ringing…", 14f, Color.LTGRAY).apply { setPadding(0, dp(4), 0, dp(10)) }
         root.addView(statusView)
 
-        // video area (shown only when a camera is on)
+        // video area: the OTHER person fills the screen (center-crop, no black bars), our own camera sits
+        // small in the corner (PiP) — like WhatsApp. Tap the video to swap who is big and who is small.
         val videoWrap = FrameLayout(this)
-        val rv = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setBackgroundColor(Color.BLACK); visibility = View.GONE }
-        val lv = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setBackgroundColor(Color.parseColor("#0B141A")); visibility = View.GONE}
-        remoteVideo = rv; localVideo = lv
-        videoWrap.addView(rv, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        videoWrap.addView(lv, FrameLayout.LayoutParams(dp(96), dp(128)).apply { gravity = Gravity.BOTTOM or Gravity.END; setMargins(0, 0, dp(10), dp(10)) })
-        root.addView(videoWrap, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1.4f))
+        val rv = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(Color.BLACK); visibility = View.GONE }
+        val lv = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP; visibility = View.GONE
+            background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Color.parseColor("#0B141A")); setStroke(dp(2), Color.parseColor("#00A884")) }
+            clipToOutline = true
+        }
+        remoteVideo = rv; localVideo = lv; remoteBig = true
+        videoWrap.addView(rv, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))                 // big (other person)
+        videoWrap.addView(lv, FrameLayout.LayoutParams(dp(104), dp(148)).apply { gravity = Gravity.TOP or Gravity.END; setMargins(0, dp(10), dp(10), 0) })  // small PiP (us)
+        videoWrap.setOnClickListener {
+            remoteBig = !remoteBig
+            rv.setImageBitmap(null); lv.setImageBitmap(null)   // drop stale frame so the swap is instant
+        }
+        root.addView(videoWrap, LinearLayout.LayoutParams(MATCH_PARENT, 0, 3f))   // near full-screen while on a video call
 
         // chat
         val chat = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -818,15 +841,15 @@ class CallActivity : Activity(), CallUi {
     override fun onChat(text: String) { main.post { addChat("${mgr.peerName}: $text") } }
     override fun onPeerMedia(mic: Boolean, cam: Boolean) { main.post {
         statusView?.text = if (!mic) "${mgr.peerName} is muted" else "In call"
-        if (!cam) remoteVideo?.visibility = View.GONE
+        if (!cam) (if (remoteBig) remoteVideo else localVideo)?.apply { visibility = View.GONE; setImageBitmap(null) }
     } }
-    override fun onVideoFrame(jpeg: ByteArray) { main.post {
+    override fun onVideoFrame(jpeg: ByteArray) { main.post {   // the OTHER person's camera
         val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return@post
-        remoteVideo?.apply { setImageBitmap(b); visibility = View.VISIBLE }
+        (if (remoteBig) remoteVideo else localVideo)?.apply { setImageBitmap(b); visibility = View.VISIBLE }
     } }
-    override fun onLocalVideoFrame(jpeg: ByteArray) { main.post {
+    override fun onLocalVideoFrame(jpeg: ByteArray) { main.post {   // our own camera
         val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return@post
-        localVideo?.apply { setImageBitmap(b); visibility = View.VISIBLE }
+        (if (remoteBig) localVideo else remoteVideo)?.apply { setImageBitmap(b); visibility = View.VISIBLE }
     } }
     override fun onFile(name: String, photo: Boolean, bytes: ByteArray) { main.post {
         net.execute {
