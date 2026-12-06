@@ -62,6 +62,10 @@ interface CallUi {
     fun onVideoFrame(jpeg: ByteArray)
     fun onLocalVideoFrame(jpeg: ByteArray)
     fun onFile(name: String, photo: Boolean, bytes: ByteArray)
+    /** This 1:1 call just turned into a conference (we joined the group) — open the conference screen. */
+    fun onConference() {}
+    /** An incoming call is actually a conference invite from `from` — the ring screen can say so. */
+    fun onConferenceInvite(from: String) {}
 }
 
 class CallManager private constructor() {
@@ -107,6 +111,25 @@ class CallManager private constructor() {
             post { ui?.onEnded(null) }
         }.apply { isDaemon = true; start() }
     }
+
+    // ---------- conference (turn a 1:1 call into a group with more contacts) ----------
+    /**
+     * Upgrade the current 1:1 call into a conference: make a fresh private group code, tell the person
+     * we're already talking to to switch into it (over the existing encrypted wire), ring each newly
+     * chosen contact into it, and move ourselves into the group too. Everyone then meets in one
+     * end-to-end-encrypted room with a video tile each.
+     */
+    fun startConference(ctx: Context, invitees: List<Triple<String, String, String>>) {
+        val s = session ?: return
+        val name = "sk-conf-" + java.security.SecureRandom().let { r -> val b = ByteArray(4); r.nextBytes(b); b.joinToString("") { "%02x".format(it) } }
+        val pass = java.security.SecureRandom().let { r -> val b = ByteArray(16); r.nextBytes(b); b.joinToString("") { "%02x".format(it) } }
+        s.sendConfToPeer(name, pass)                                 // the current peer switches into the group
+        for ((handle, pub, nm) in invitees) ConferenceInvite.ring(ctx.applicationContext, handle, pub, nm, name, pass)
+        s.goConference(name, pass)                                   // we join the group and end the 1:1
+    }
+
+    internal fun uiConference() = post { ui?.onConference() }
+    internal fun uiConferenceInvite(from: String) = post { ui?.onConferenceInvite(from) }
 
     // ---------- commands from the UI ----------
     fun accept() = session?.accept()
@@ -204,6 +227,9 @@ class CallSession(
     @Volatile private var accepted = false
     @Volatile private var micMuted = false
     @Volatile var videoOn = false; private set
+    // a pending conference invite (set when the far side rings us into a group); joined on Accept
+    @Volatile private var confName: String? = null
+    @Volatile private var confPass: String? = null
     private var recordThread: Thread? = null
     private var playThread: Thread? = null
     private val playQ = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
@@ -283,6 +309,14 @@ class CallSession(
                 camera?.let { it.quality = (it.quality + 3).coerceAtMost(Q_MAX) }
             }
             "chat" -> mgr.uiChat(m.optString("text"))
+            // the peer we're already talking to is moving us into a conference group → follow them in
+            "conf" -> { val n = m.optString("name"); val p = m.optString("pass"); if (n.isNotBlank()) goConference(n, p) }
+            // an incoming call that is really a conference invite → remember it; we join on Accept
+            "confinvite" -> {
+                confName = m.optString("name"); confPass = m.optString("pass")
+                mgr.uiConferenceInvite(m.optString("from").ifBlank { peer })
+            }
+            "conf_ok" -> {}   // (inviter side handles this on its own socket; ignore here)
             "media" -> mgr.uiPeerMedia(m.optBoolean("mic", true), m.optBoolean("cam", false))
             "fileStart" -> { inName = m.optString("name", "file"); inSize = m.optLong("size"); inPhoto = m.optBoolean("photo", false); inBuf = java.io.ByteArrayOutputStream() }
             "fileEnd" -> { val b = inBuf?.toByteArray(); inBuf = null; if (b != null) mgr.uiFile(inName, inPhoto, b) }
@@ -292,8 +326,28 @@ class CallSession(
     /** Callee pressed Accept. */
     fun accept() {
         if (accepted) return
+        // If this "call" is actually a conference invite, joining the group IS the accept.
+        val cn = confName; val cp = confPass
+        if (cn != null) {
+            try { wire.sendJson(JSONObject().put("t", "conf_ok")) } catch (e: Exception) {}
+            goConference(cn, cp ?: "")
+            return
+        }
         try { wire.sendJson(JSONObject().put("t", "accept")) } catch (e: Exception) {}
         startMedia()
+    }
+
+    /** Tell the peer we're already connected to to switch into a conference group. */
+    fun sendConfToPeer(name: String, pass: String) {
+        try { wire.sendJson(JSONObject().put("t", "conf").put("name", name).put("pass", pass)) } catch (e: Exception) {}
+    }
+
+    /** Leave this 1:1 call and join the conference group; the UI then opens the conference screen. */
+    fun goConference(name: String, pass: String) {
+        val dn = SkAccount(ctx).let { it.displayName().ifBlank { it.handle() } }.ifBlank { "Member" }
+        try { GroupCall.get().join(ctx, name, pass, dn) } catch (e: Exception) {}
+        mgr.uiConference()
+        close()
     }
 
     private fun startMedia() {
@@ -461,5 +515,38 @@ class CallSession(
             } finally { try { track?.stop(); track?.release() } catch (e: Exception) {} }
         }
         playThread = t; t.isDaemon = true; t.start()
+    }
+}
+
+/**
+ * Rings a contact INTO a conference: opens a short encrypted call connection to their SK ID, sends the
+ * conference code, and keeps it open until they accept (join the group), decline, or the ring times out.
+ * This is separate from CallManager's single live session, so it can ring several contacts at once while
+ * we ourselves are already in the conference group.
+ */
+object ConferenceInvite {
+    private val main = Handler(Looper.getMainLooper())
+    fun ring(appCtx: Context, handle: String, pub: String, name: String, confName: String, confPass: String) {
+        Thread {
+            var conn: RemoteClient.Connection? = null
+            try {
+                val client = RemoteClient(appCtx)
+                val fromName = SkAccount(appCtx).let { it.displayName().ifBlank { it.handle() } }.ifBlank { "Someone" }
+                val (c, _) = client.connectRelay(RemoteClient.callRoomFromHandle(handle), null, pub.ifBlank { null }, intent = "call") { }
+                conn = c
+                c.send(JSONObject().put("t", "confinvite").put("name", confName).put("pass", confPass).put("from", fromName))
+                val deadline = System.currentTimeMillis() + 60_000   // ring for up to a minute
+                while (System.currentTimeMillis() < deadline) {
+                    val p = try { c.recv() } catch (e: Exception) { break }
+                    if (p.isNotEmpty() && p[0].toInt() == RemoteClient.T_JSON) {
+                        val t = JSONObject(String(p, 1, p.size - 1, Charsets.UTF_8)).optString("t")
+                        if (t == "conf_ok" || t == "hangup" || t == "reject" || t == "busy") break
+                    }
+                }
+            } catch (e: RemoteClient.RemoteError) {
+                main.post { android.widget.Toast.makeText(appCtx, "${name.ifBlank { handle }} abhi conference ke liye online nahi", android.widget.Toast.LENGTH_SHORT).show() }
+            } catch (e: Exception) {
+            } finally { try { conn?.close() } catch (e: Exception) {} }
+        }.apply { isDaemon = true; start() }
     }
 }

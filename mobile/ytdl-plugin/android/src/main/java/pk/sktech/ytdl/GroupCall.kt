@@ -55,10 +55,18 @@ class GroupCall private constructor() {
     private var myId = 0
     private var myName = ""
     var groupName = ""; private set
+    private var groupPass = ""
 
     private var micThread: Thread? = null
     private var mixThread: Thread? = null
     private var presenceThread: Thread? = null
+
+    // video (conference): each member may turn their camera on; frames are broadcast to the room and
+    // every phone shows a separate tile per member (stacked vertically in the UI).
+    private var camera: CameraCapture? = null
+    private var videoThread: Thread? = null
+    @Volatile private var latestVideo: ByteArray? = null
+    @Volatile var videoOn = false; private set
 
     // one jitter buffer of decoded PCM frames per remote speaker
     private val buffers = ConcurrentHashMap<Int, LinkedBlockingQueue<ShortArray>>()
@@ -70,6 +78,8 @@ class GroupCall private constructor() {
         fun onMembers(list: List<Member>)
         fun onJoined()
         fun onLeft()
+        fun onVideoTile(id: Int, jpeg: ByteArray) {}   // a member's latest camera frame (id == myId for our own)
+        fun onVideoStopped(id: Int) {}                 // a member turned their camera off / left
     }
     @Volatile var ui: Ui? = null
 
@@ -81,6 +91,7 @@ class GroupCall private constructor() {
         if (alive) leave(ctx)
         val app = ctx.applicationContext
         groupName = name.trim()
+        groupPass = password
         myName = displayName.ifBlank { "Member" }.take(40)
         myId = idFrom(RemoteClient.hex(RemoteClient(app).deviceId) + "\n" + System.nanoTime())
         groupKey = key(groupName, password)
@@ -117,6 +128,7 @@ class GroupCall private constructor() {
         if (!alive) return
         alive = false
         try { seal(byteArrayOf(KIND_LEAVE) + idBytes(myId))?.let { ws?.send(it.toByteString()) } } catch (e: Exception) {}
+        try { stopVideo() } catch (e: Exception) {}
         micThread = null; mixThread = null; presenceThread = null
         try { ws?.close(1000, "bye") } catch (e: Exception) {}
         ws = null; groupKey = null
@@ -155,8 +167,48 @@ class GroupCall private constructor() {
                 if (m == null) { members[sid] = Member(sid, nm, System.currentTimeMillis()); main.post { pushMembers() } }
                 else { m.name = nm; m.lastSeen = System.currentTimeMillis() }
             }
-            KIND_LEAVE -> { members.remove(sid); buffers.remove(sid); main.post { pushMembers() } }
+            KIND_VIDEO -> {
+                val jpeg = p.copyOfRange(3, p.size)
+                members[sid]?.let { it.lastSeen = System.currentTimeMillis() }
+                main.post { ui?.onVideoTile(sid, jpeg) }
+            }
+            KIND_LEAVE -> { members.remove(sid); buffers.remove(sid); main.post { ui?.onVideoStopped(sid); pushMembers() } }
         }
+    }
+
+    // ------------------------------------------------------------------ video (conference)
+    fun startVideo(ctx: Context, front: Boolean) {
+        if (!alive || videoOn) return
+        videoOn = true
+        setSpeaker(ctx, true)
+        camera = CameraCapture(ctx, front, 35) { jpeg -> latestVideo = jpeg; main.post { ui?.onVideoTile(myId, jpeg) } }.also { it.start() }
+        val t = Thread {
+            while (alive && videoThread === Thread.currentThread() && videoOn) {
+                val f = latestVideo
+                if (f != null) {
+                    val pkt = ByteArray(3 + f.size); pkt[0] = KIND_VIDEO; idBytes(myId).copyInto(pkt, 1); f.copyInto(pkt, 3)
+                    seal(pkt)?.let { try { ws?.send(it.toByteString()) } catch (e: Exception) {} }
+                }
+                try { Thread.sleep(130) } catch (e: Exception) { break }   // ~7-8 fps broadcast — keeps a conference light
+            }
+        }
+        videoThread = t; t.isDaemon = true; t.start()
+    }
+
+    fun stopVideo() {
+        if (!videoOn) return
+        videoOn = false; videoThread = null
+        try { camera?.stop() } catch (e: Exception) {}
+        camera = null; latestVideo = null
+        main.post { ui?.onVideoStopped(myId) }
+    }
+
+    fun switchCamera() { try { camera?.switch() } catch (e: Exception) {} }
+
+    /** Ring one more contact into THIS conference (uses the current group's code). */
+    fun invite(ctx: Context, handle: String, pub: String, name: String) {
+        if (!alive) return
+        ConferenceInvite.ring(ctx.applicationContext, handle, pub, name, groupName, groupPass)
     }
 
     private fun pushMembers() {
@@ -296,6 +348,7 @@ class GroupCall private constructor() {
         const val KIND_AUDIO: Byte = 0
         const val KIND_PRESENCE: Byte = 1
         const val KIND_LEAVE: Byte = 2
+        const val KIND_VIDEO: Byte = 3
 
         private fun norm(name: String, password: String) = name.trim().lowercase() + "\n" + password
 

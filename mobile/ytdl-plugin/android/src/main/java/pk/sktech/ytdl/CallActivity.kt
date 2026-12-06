@@ -44,6 +44,10 @@ class CallActivity : Activity(), CallUi {
     private val gc by lazy { GroupCall.get() }
     private val vm by lazy { VoiceMsg(this) }
     private var gcList: LinearLayout? = null
+    private var confBox: LinearLayout? = null                 // the vertical stack of conference video tiles
+    private val confTiles = HashMap<Int, ImageView>()         // member id → its video tile
+    private val confWrap = HashMap<Int, View>()               // member id → its tile container (for removal)
+    private val confNames = HashMap<Int, String>()            // member id → name (for the tile label)
     private val REQ_LOCK = 9120
     private val main = Handler(Looper.getMainLooper())
     private val net = Executors.newSingleThreadExecutor()
@@ -86,7 +90,7 @@ class CallActivity : Activity(), CallUi {
             intent?.putExtra("accept", false)
             if (ensureMicPermission()) { mgr.accept(); callScreen(); return }
         }
-        if (incoming && mgr.inCall) ringScreen(mgr.peerName) else if (mgr.inCall) callScreen() else listScreen()
+        if (incoming && mgr.inCall) ringScreen(mgr.peerName) else if (mgr.inCall) callScreen() else if (gc.inGroup) conferenceScreen() else listScreen()
     }
 
     // ---------- app lock (WhatsApp-style) ----------
@@ -131,6 +135,7 @@ class CallActivity : Activity(), CallUi {
             if (mgr.videoOn && Build.VERSION.SDK_INT >= 26) enterCallPip() else moveTaskToBack(true)
             return
         }
+        if (gc.inGroup) { moveTaskToBack(true); return }   // conference keeps running in the background
         @Suppress("DEPRECATION") super.onBackPressed()
     }
 
@@ -266,6 +271,104 @@ class CallActivity : Activity(), CallUi {
             val talk = if (m.talking) "🎙️" else "👤"
             list.addView(card("$talk  ${m.name}", "") {})
         }
+    }
+
+    // ============================================================== conference (video tiles, from a 1:1 call)
+    /** Pick contacts to pull into a conference. Works both from a 1:1 call (startConference) and from
+     *  inside a running conference (gc.invite). Up to 4 at a time. */
+    private fun conferencePicker() {
+        val contacts = loadContacts()
+        if (contacts.isEmpty()) { toast("Pehle contact add karein"); return }
+        val names = contacts.map { it.name.ifBlank { it.handle } }.toTypedArray()
+        val picked = BooleanArray(contacts.size)
+        dlg().setTitle("Conference mein add karein (max 4)")
+            .setMultiChoiceItems(names, picked) { _, which, isChecked -> picked[which] = isChecked }
+            .setPositiveButton("Add") { _, _ ->
+                val chosen = contacts.filterIndexed { i, _ -> picked[i] }.take(4)
+                if (chosen.isEmpty()) return@setPositiveButton
+                if (!ensureMicPermission()) { toast("Microphone permission chahiye"); return@setPositiveButton }
+                if (gc.inGroup) {
+                    // already in a conference → ring each straight into this group
+                    for (c in chosen) gc.invite(this, c.handle, c.pub, c.name.ifBlank { c.handle })
+                    toast("Ring ho raha hai…")
+                } else if (mgr.inCall) {
+                    // upgrade the current 1:1 call into a conference with these contacts
+                    mgr.startConference(this, chosen.map { Triple(it.handle, it.pub, it.name.ifBlank { it.handle }) })
+                    toast("Conference shuru — ring ho raha hai…")
+                }
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun conferenceScreen() {
+        inThread = false; inAdmin = false
+        confTiles.clear(); confWrap.clear(); confNames.clear()
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(14), dp(14), dp(14), dp(14)) }
+        root.addView(tv("👥 Conference", 22f, bold = true))
+        root.addView(tv("Sab end-to-end encrypted. Video on karein to har banda apni alag tile mein (upar-neeche).", 12f, Color.LTGRAY).apply { setPadding(0, dp(4), 0, dp(8)) })
+
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        confBox = box
+        root.addView(ScrollView(this).apply { addView(box) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+
+        // controls: mute / speaker / video / switch / add / leave (icon-only, one row)
+        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(4)) }
+        fun lp() = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(4); marginEnd = dp(4) }
+        var muted = gc.isMuted; var speaker = true
+        val muteBtn = iconBtn(if (muted) "🔇" else "🎤") { }
+        muteBtn.setOnClickListener { muted = !muted; gc.setMuted(muted); muteBtn.text = if (muted) "🔇" else "🎤" }
+        val spkBtn = iconBtn("🔊") { }
+        spkBtn.setOnClickListener { speaker = !speaker; gc.setSpeaker(this, speaker); spkBtn.text = if (speaker) "🔊" else "🔈" }
+        val vidBtn = iconBtn(if (gc.videoOn) "🎥" else "📷") { }
+        vidBtn.setOnClickListener {
+            if (gc.videoOn) { gc.stopVideo(); vidBtn.text = "📷" }
+            else if (ensureCamPermission()) { gc.startVideo(this, front = true); vidBtn.text = "🎥" }
+        }
+        val swBtn = iconBtn("🔄") { gc.switchCamera() }
+        val addBtn = iconBtn("👥") { conferencePicker() }
+        val leaveBtn = iconBtn("📞", "#dc2626") { gc.ui = null; gc.leave(this); listScreen() }
+        controls.addView(muteBtn, lp()); controls.addView(spkBtn, lp()); controls.addView(vidBtn, lp())
+        controls.addView(swBtn, lp()); controls.addView(addBtn, lp()); controls.addView(leaveBtn, lp())
+        root.addView(controls)
+        setContentView(root)
+
+        gc.ui = object : GroupCall.Ui {
+            override fun onMembers(l: List<GroupCall.Member>) { main.post { renderConfMembers(l) } }
+            override fun onJoined() {}
+            override fun onLeft() { main.post { if (confBox != null) listScreen() } }
+            override fun onVideoTile(id: Int, jpeg: ByteArray) { main.post {
+                val iv = ensureConfTile(id, confNames[id] ?: "Member")
+                BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.let { iv.setImageBitmap(it) }
+            } }
+            override fun onVideoStopped(id: Int) { main.post { confTiles[id]?.setImageBitmap(null) } }
+        }
+        renderConfMembers(emptyList())
+    }
+
+    private fun ensureConfTile(id: Int, name: String): ImageView {
+        confNames[id] = name
+        confTiles[id]?.let { return it }
+        val box = confBox ?: return ImageView(this)
+        val wrap = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(200)).apply { topMargin = dp(8) }
+            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.parseColor("#111B21")) }
+            clipToOutline = true
+        }
+        val iv = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        wrap.addView(iv, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        wrap.addView(tv(name, 13f, Color.WHITE, bold = true).apply { setPadding(dp(8), dp(3), dp(8), dp(3)); setBackgroundColor(Color.argb(150, 0, 0, 0)) },
+            FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START))
+        box.addView(wrap)
+        confTiles[id] = iv; confWrap[id] = wrap
+        return iv
+    }
+
+    private fun renderConfMembers(l: List<GroupCall.Member>) {
+        val box = confBox ?: return
+        for (m in l) ensureConfTile(m.id, m.name)
+        val present = l.map { it.id }.toSet()
+        val gone = confTiles.keys.filter { it !in present }
+        for (id in gone) { confWrap[id]?.let { box.removeView(it) }; confTiles.remove(id); confWrap.remove(id); confNames.remove(id) }
     }
 
     private fun groupJoinForm() {
@@ -851,9 +954,10 @@ class CallActivity : Activity(), CallUi {
             }
         }
         val swBtn = iconBtn("🔄") { mgr.switchCamera() }
+        val addBtn = iconBtn("👥") { conferencePicker() }   // add more contacts → conference
         val hangBtn = iconBtn("📞", "#dc2626") { mgr.hangup(null) }   // red = hang up
         controls.addView(muteBtn, lp()); controls.addView(spkBtn, lp()); controls.addView(vidBtn, lp())
-        controls.addView(swBtn, lp()); controls.addView(hangBtn, lp())
+        controls.addView(swBtn, lp()); controls.addView(addBtn, lp()); controls.addView(hangBtn, lp())
 
         // Layout order: video on top, call controls under it, the chat fills the middle, and the message
         // box sits at the very BOTTOM — so with adjustResize the Send button always rides just above the
@@ -921,7 +1025,10 @@ class CallActivity : Activity(), CallUi {
         if (pendingVideo) { pendingVideo = false; if (ensureCamPermission()) mgr.startVideo(this, front = true) }
     } }
     // Call ended/disconnected: DON'T close the app — go back to the contacts list so it stays open.
-    override fun onEnded(reason: String?) { main.post { reason?.let { toast(it) }; if (isFinishing) return@post; try { listScreen() } catch (e: Exception) {} } }
+    // But if the 1:1 just turned into a conference (we joined the group), stay on the conference screen.
+    override fun onEnded(reason: String?) { main.post { if (gc.inGroup) return@post; reason?.let { toast(it) }; if (isFinishing) return@post; try { listScreen() } catch (e: Exception) {} } }
+    override fun onConference() { main.post { conferenceScreen() } }
+    override fun onConferenceInvite(from: String) { main.post { statusView?.text = "Conference invite — $from" } }
     override fun onChat(text: String) { main.post { addChat("${mgr.peerName}: $text") } }
     override fun onPeerMedia(mic: Boolean, cam: Boolean) { main.post {
         statusView?.text = if (!mic) "${mgr.peerName} is muted" else "In call"

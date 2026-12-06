@@ -70,7 +70,7 @@ class CallService : Service() {
                 setOnline(this, false)
                 stopGuard()
                 stopHost()
-                if (!CallManager.get(this).inCall) { stopSelf(); return START_NOT_STICKY }
+                if (!CallManager.get(this).inCall && !GroupCall.get().inGroup) { stopSelf(); return START_NOT_STICKY }
             }
             CALL -> {
                 startFg(intent.getStringExtra("text") ?: "Call")
@@ -80,12 +80,12 @@ class CallService : Service() {
             }
             ENDCALL -> {
                 CallManager.get(this).hangup("Ended from the notification")
-                if (!isOnline(this)) { stopSelf(); return START_NOT_STICKY }
+                if (!isOnline(this) && !GroupCall.get().inGroup) { stopSelf(); return START_NOT_STICKY }
             }
             DECLINE -> {
                 CallManager.get(this).hangup("Declined")
                 cancelIncoming(this)
-                if (!isOnline(this)) { stopSelf(); return START_NOT_STICKY }
+                if (!isOnline(this) && !GroupCall.get().inGroup) { stopSelf(); return START_NOT_STICKY }
             }
             else -> { // ONLINE
                 setOnline(this, true)
