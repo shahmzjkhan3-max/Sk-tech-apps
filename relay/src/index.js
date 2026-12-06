@@ -169,20 +169,21 @@ export class Acct {
     const enc = typeof body.enc === "string" ? body.enc.slice(0, 200000) : "";
 
     // public lookup — add a contact by their SK ID (no password); never returns the encrypted backup
-    if (op === "get") return Response.json({ ok: true, taken: !!rec, pub: rec ? rec.pub : "", name: rec ? rec.name : "", active: rec ? !!rec.active : false });
+    // "active" now means "not blocked": accounts work by default; the admin can block (deactivate) anyone.
+    if (op === "get") return Response.json({ ok: true, taken: !!rec, pub: rec ? rec.pub : "", name: rec ? rec.name : "", active: rec ? !rec.blocked : false });
 
     if (op === "claim") {
       if (rec) return Response.json({ ok: false, taken: true });
       if (!okV(body.verifier) || !pub) return Response.json({ ok: false, reason: "bad" }, { status: 400 });
-      // new accounts start inactive — the admin must activate them before they can be used
-      await this.ctx.storage.put(key, { vh: await sha256(body.verifier), pub, name, enc, active: false, created: Date.now() });
-      return Response.json({ ok: true, active: false });
+      // new accounts are active (usable) right away; the admin can block any account later
+      await this.ctx.storage.put(key, { vh: await sha256(body.verifier), pub, name, enc, blocked: false, created: Date.now() });
+      return Response.json({ ok: true, active: true });
     }
 
     if (op === "login") {
       if (!rec) return Response.json({ ok: false, reason: "notfound" });
       if (await sha256(body.verifier || "") !== rec.vh) return Response.json({ ok: false, reason: "badpass" });
-      return Response.json({ ok: true, enc: rec.enc || "", name: rec.name || "", pub: rec.pub || "", active: !!rec.active });
+      return Response.json({ ok: true, enc: rec.enc || "", name: rec.name || "", pub: rec.pub || "", active: !rec.blocked });
     }
 
     // owner-only updates (publish a new public key on going online, rename, back up contacts)
@@ -190,9 +191,9 @@ export class Acct {
       if (!rec) return Response.json({ ok: false, reason: "notfound" });
       if (await sha256(body.verifier || "") !== rec.vh) return Response.json({ ok: false, reason: "badpass" });
       const next = { vh: rec.vh, pub: pub || rec.pub, name: typeof body.name === "string" ? name : rec.name,
-        enc: typeof body.enc === "string" ? enc : rec.enc, active: rec.active, created: rec.created };
+        enc: typeof body.enc === "string" ? enc : rec.enc, blocked: rec.blocked, created: rec.created };
       await this.ctx.storage.put(key, next);
-      return Response.json({ ok: true, active: !!rec.active });
+      return Response.json({ ok: true, active: !rec.blocked });
     }
 
     // ---------- voice-note mailbox (store-and-forward, so a note reaches a phone that is offline) ----------
@@ -201,7 +202,7 @@ export class Acct {
     // moment the recipient fetches them. Small and capped so the mailbox can't be used to flood.
     if (op === "deposit") {
       if (!rec) return Response.json({ ok: false, reason: "notfound" });
-      if (!rec.active) return Response.json({ ok: false, reason: "inactive" });
+      if (rec.blocked) return Response.json({ ok: false, reason: "inactive" });
       const from = (typeof body.from === "string" ? body.from : "").toLowerCase();
       const blob = typeof body.blob === "string" ? body.blob : "";
       if (!HANDLE.test(from) || blob.length < 24 || blob.length > 200000) return Response.json({ ok: false, reason: "bad" }, { status: 400 });
@@ -239,7 +240,7 @@ export class Acct {
     if (op === "list") {
       const map = await this.ctx.storage.list({ prefix: "u:" });
       const users = [];
-      for (const [k, v] of map) users.push({ handle: k.slice(2), name: v.name || "", active: !!v.active, created: v.created || 0 });
+      for (const [k, v] of map) users.push({ handle: k.slice(2), name: v.name || "", active: !v.blocked, created: v.created || 0 });
       users.sort((a, b) => b.created - a.created);
       return Response.json({ ok: true, users });
     }
@@ -248,7 +249,7 @@ export class Acct {
       const handle = (typeof body.handle === "string" ? body.handle : "").toLowerCase();
       const rec = await this.ctx.storage.get("u:" + handle);
       if (!rec) return Response.json({ ok: false, reason: "notfound" });
-      rec.active = !!body.active;
+      rec.blocked = !body.active;   // admin "active=false" → block; "active=true" → unblock
       await this.ctx.storage.put("u:" + handle, rec);
       return Response.json({ ok: true });
     }

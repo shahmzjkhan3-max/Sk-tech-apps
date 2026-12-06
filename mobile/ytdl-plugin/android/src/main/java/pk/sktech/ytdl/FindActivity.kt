@@ -87,14 +87,14 @@ class FindActivity : Activity() {
     private fun route() {
         if (!acct.isLoggedIn()) { accountGate(); return }
         if (!LocationService.isConfigured(this)) groupSetup() else mapScreen()
-        net.execute { if (!acct.myActive()) main.post { lockedScreen("Aapka account abhi active nahi (owner ne pending/block rakha hai). Owner se activate karwayein.") } }
+        net.execute { if (!acct.myActive()) main.post { lockedScreen("Aapka account owner ne block kar diya hai. Owner se baat karein.") } }
     }
 
     // =============================================================== account (same as SK Call)
     private fun accountGate() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(22), dp(40), dp(22), dp(22)) }
         root.addView(tv("📍 SK Find Me", 26f, bold = true).apply { gravity = Gravity.CENTER })
-        root.addView(tv("Wahi SK ID + password jo SK Call mein hai, usi se yahan bhi login karein. Nayi ID yahan bhi ban sakti hai (owner activate karega).", 13f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(26)) })
+        root.addView(tv("Wahi SK ID + password jo SK Call mein hai, usi se yahan bhi login karein. Nayi ID yahan bhi ban sakti hai — foran chalti hai.", 13f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(26)) })
         root.addView(bigBtn("Login (SK ID)", "#2563eb") { loginForm() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
         root.addView(bigBtn("Nayi SK ID banayein", "#334155") { signupForm() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
         root.addView(bigBtn("❓ Istemal ka tareeqa (Guide)", "#334155") { findGuide() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -115,7 +115,7 @@ class FindActivity : Activity() {
                 main.post {
                     hideBusy()
                     when {
-                        r.ok -> lockedScreen("Aapki SK ID ban gayi:\n\n$h\n\nAb owner (admin) ise activate karega, phir Find Me chalega.")
+                        r.ok -> { toast("SK ID ban gayi: $h"); route() }
                         r.reason == "taken" -> toast("Yeh SK ID li ja chuki hai — doosri chunein")
                         r.reason == "net" -> toast("Relay se raabta nahi")
                         else -> toast("Nahi ban saki (${r.reason})")
@@ -136,7 +136,7 @@ class FindActivity : Activity() {
                 main.post {
                     hideBusy()
                     when {
-                        r.ok -> if (r.active) route() else lockedScreen("Yeh SK ID abhi active nahi (owner ki approval ka intezaar ya block).")
+                        r.ok -> if (r.active) route() else lockedScreen("Yeh SK ID owner ne block kar di hai. Owner se baat karein.")
                         r.reason == "badpass" -> toast("SK ID ya password galat")
                         r.reason == "notfound" -> toast("Yeh SK ID maujood nahi — pehle banayein")
                         else -> toast("Login nahi hua (${r.reason})")

@@ -161,8 +161,11 @@ class CallActivity : Activity(), CallUi {
             })
         }
         setContentView(frame)
-        // admin may have blocked this account (or not activated it yet) — check quietly in the background
-        net.execute { if (!acct.myActive()) main.post { lockedScreen("Aapka account abhi active nahi (owner ne pending/block rakha hai). Owner se activate karwayein.") } }
+        // keep the registry's public key matching THIS device, so contacts' sealed voice notes/calls
+        // reach the real you (otherwise an old/other-device key would make messages undecryptable)
+        net.execute { acct.publishPub(client.myPubHex()) }
+        // admin may have BLOCKED this account — check quietly in the background (accounts are active by default)
+        net.execute { if (!acct.myActive()) main.post { lockedScreen("Aapka account owner ne block kar diya hai. Owner se baat karein.") } }
         // pull any voice messages waiting in the relay mailbox (offline-safe delivery)
         pollInbox()
     }
@@ -378,7 +381,7 @@ class CallActivity : Activity(), CallUi {
                 main.post {
                     hideBusy()
                     when {
-                        r.ok -> lockedScreen("Aapki SK ID ban gayi:\n\n$h\n\nAb owner (admin) ko ise activate karna hoga, phir call/message chalega. Owner ho? Neeche ‘Admin panel’ se activate karein.")
+                        r.ok -> { toast("SK ID ban gayi: $h"); listScreen() }
                         r.reason == "taken" -> toast("Yeh SK ID li ja chuki hai — koi doosri ID chunein")
                         r.reason == "net" -> toast("Internet/relay se raabta nahi ho saka")
                         else -> toast("Nahi ban saki (${r.reason})")
@@ -404,7 +407,7 @@ class CallActivity : Activity(), CallUi {
                         r.ok -> {
                             if (r.enc.isNotEmpty()) getSharedPreferences("sk_call_contacts", Context.MODE_PRIVATE).edit().putString("list", r.enc).apply()
                             if (r.active) { toast("Login ho gaya"); listScreen() }
-                            else lockedScreen("Yeh SK ID abhi active nahi (owner ki approval ka intezaar ya block). Owner ho? ‘Admin panel’ se activate karein.")
+                            else lockedScreen("Yeh SK ID owner ne block kar di hai. Owner se baat karein.")
                         }
                         r.reason == "badpass" -> toast("SK ID ya password galat")
                         r.reason == "notfound" -> toast("Yeh SK ID maujood nahi — pehle banayein")
