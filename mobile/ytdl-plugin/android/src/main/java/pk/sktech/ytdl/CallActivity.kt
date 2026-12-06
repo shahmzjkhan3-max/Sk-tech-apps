@@ -23,6 +23,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -180,12 +181,23 @@ class CallActivity : Activity(), CallUi {
         val chatScroll = ScrollView(this).apply { addView(chat) }
         root.addView(chatScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
 
-        val inputRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val input = EditText(this).apply {
             hint = "Message…"; setHintTextColor(Color.GRAY); setTextColor(Color.WHITE)
             inputType = InputType.TYPE_CLASS_TEXT; background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Color.parseColor("#1e293b")) }
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
+        // quick emojis
+        val emojiRow = LinearLayout(this)
+        for (e in listOf("❤️","😂","👍","🥰","😘","😍","🙏","😢","😮","🎉","🔥","👌","😎","💯","🤝","😅")) {
+            emojiRow.addView(TextView(this).apply {
+                text = e; textSize = 22f; setPadding(dp(6), dp(2), dp(6), dp(2))
+                setOnClickListener { input.append(e) }
+            })
+        }
+        root.addView(HorizontalScrollView(this).apply { addView(emojiRow) })
+
+        val inputRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        inputRow.addView(chip("📎") { pickAttachment() })
         inputRow.addView(input, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         inputRow.addView(chip("Send") {
             val t = input.text.toString().trim()
@@ -239,6 +251,76 @@ class CallActivity : Activity(), CallUi {
         val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return@post
         localVideo?.apply { setImageBitmap(b); visibility = View.VISIBLE }
     } }
+    override fun onFile(name: String, photo: Boolean, bytes: ByteArray) { main.post {
+        net.execute {
+            val ok = saveDownload(name, bytes)
+            main.post {
+                addChat("${mgr.peerName} ne bheja: 📎 $name" + if (ok) "  (saved)" else "")
+                if (photo) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { addChatImage(it) } }
+            }
+        }
+    } }
+
+    // ============================================================== attachments
+    private fun pickAttachment() {
+        try {
+            startActivityForResult(android.content.Intent(android.content.Intent.ACTION_GET_CONTENT)
+                .addCategory(android.content.Intent.CATEGORY_OPENABLE).setType("*/*"), 70)
+        } catch (e: Exception) { toast("File picker nahi khula") }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 70 || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        net.execute {
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@execute
+                if (bytes.size > 64 * 1024 * 1024) { main.post { toast("File bohot bari (64 MB tak)") }; return@execute }
+                val name = queryName(uri)
+                val type = contentResolver.getType(uri) ?: ""
+                val photo = type.startsWith("image/")
+                main.post {
+                    mgr.sendFile(name, photo, bytes)
+                    addChat("Main ne bheja: 📎 $name")
+                    if (photo) BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { addChatImage(it) }
+                }
+            } catch (e: Exception) { main.post { toast("File bhej nahi saka") } }
+        }
+    }
+
+    private fun queryName(uri: android.net.Uri): String {
+        var name = "file"
+        try {
+            contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (i >= 0 && c.moveToFirst()) c.getString(i)?.let { name = it }
+            }
+        } catch (e: Exception) {}
+        return name
+    }
+
+    private fun addChatImage(b: android.graphics.Bitmap) {
+        val box = chatBox ?: return
+        box.addView(ImageView(this).apply {
+            setImageBitmap(b); adjustViewBounds = true
+            layoutParams = LinearLayout.LayoutParams(dp(180), WRAP_CONTENT).apply { topMargin = dp(4); bottomMargin = dp(6) }
+        })
+    }
+
+    private fun saveDownload(name: String, bytes: ByteArray): Boolean = try {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val cv = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/SK Downloader")
+            }
+            val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+            if (uri == null) false else { contentResolver.openOutputStream(uri)?.use { it.write(bytes) }; true }
+        } else {
+            val dir = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "SK Downloader")
+            dir.mkdirs(); java.io.File(dir, name).writeBytes(bytes); true
+        }
+    } catch (e: Exception) { false }
 
     // ============================================================== helpers
     private fun ensureMicPermission(): Boolean {

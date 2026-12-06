@@ -59,6 +59,7 @@ interface CallUi {
     fun onPeerMedia(mic: Boolean, cam: Boolean)
     fun onVideoFrame(jpeg: ByteArray)
     fun onLocalVideoFrame(jpeg: ByteArray)
+    fun onFile(name: String, photo: Boolean, bytes: ByteArray)
 }
 
 class CallManager private constructor() {
@@ -103,6 +104,7 @@ class CallManager private constructor() {
     fun accept() = session?.accept()
     fun hangup(reason: String? = null) = session?.hangup(reason)
     fun sendChat(text: String) = session?.sendChat(text)
+    fun sendFile(name: String, photo: Boolean, bytes: ByteArray) = session?.sendFileBytes(name, photo, bytes)
     fun setMicMuted(m: Boolean) = session?.setMicMuted(m)
     fun startVideo(ctx: Context, front: Boolean) = session?.startVideo(ctx, front)
     fun stopVideo() = session?.stopVideo()
@@ -120,6 +122,7 @@ class CallManager private constructor() {
     internal fun uiPeerMedia(mic: Boolean, cam: Boolean) = post { ui?.onPeerMedia(mic, cam) }
     internal fun uiVideo(b: ByteArray) = post { ui?.onVideoFrame(b) }
     internal fun uiLocalVideo(b: ByteArray) = post { ui?.onLocalVideoFrame(b) }
+    internal fun uiFile(name: String, photo: Boolean, b: ByteArray) = post { ui?.onFile(name, photo, b) }
 
     /** Open the call screen so an incoming call rings on top of whatever is showing. */
     private fun wake(ctx: Context, peer: String) {
@@ -163,7 +166,12 @@ class CallSession(
         val T_AUDIO = RemoteClient.T_AUDIO
         val T_JPEG = RemoteClient.T_JPEG
         val T_JSON = RemoteClient.T_JSON
+        val T_FILE = RemoteClient.T_FILE
     }
+
+    // incoming chat attachment (photo / file)
+    private var inName = ""; private var inSize = 0L; private var inPhoto = false
+    private var inBuf: java.io.ByteArrayOutputStream? = null
 
     fun run() {
         try {
@@ -176,6 +184,7 @@ class CallSession(
                 when (p[0].toInt()) {
                     T_AUDIO -> if (accepted) { if (playQ.size > 20) playQ.clear(); playQ.offer(p.copyOfRange(1, p.size)) }
                     T_JPEG -> if (accepted) mgr.uiVideo(p.copyOfRange(1, p.size))
+                    T_FILE -> inBuf?.let { if (it.size() + (p.size - 1) <= 64 * 1024 * 1024) it.write(p, 1, p.size - 1) }
                     T_JSON -> handleJson(JSONObject(String(p, 1, p.size - 1, Charsets.UTF_8)))
                 }
             }
@@ -194,6 +203,8 @@ class CallSession(
             "hangup" -> { mgr.uiEnded(m.optString("why").ifBlank { "Call ended" }); close() }
             "chat" -> mgr.uiChat(m.optString("text"))
             "media" -> mgr.uiPeerMedia(m.optBoolean("mic", true), m.optBoolean("cam", false))
+            "fileStart" -> { inName = m.optString("name", "file"); inSize = m.optLong("size"); inPhoto = m.optBoolean("photo", false); inBuf = java.io.ByteArrayOutputStream() }
+            "fileEnd" -> { val b = inBuf?.toByteArray(); inBuf = null; if (b != null) mgr.uiFile(inName, inPhoto, b) }
         }
     }
 
@@ -248,6 +259,21 @@ class CallSession(
 
     fun sendChat(text: String) {
         try { wire.sendJson(JSONObject().put("t", "chat").put("text", text)) } catch (e: Exception) {}
+    }
+
+    /** Send a photo / file over the same encrypted channel, in chunks (never touches the relay in the clear). */
+    fun sendFileBytes(name: String, photo: Boolean, bytes: ByteArray) {
+        Thread {
+            try {
+                wire.sendJson(JSONObject().put("t", "fileStart").put("name", name).put("size", bytes.size).put("photo", photo))
+                var i = 0; val chunk = 48 * 1024
+                while (alive && i < bytes.size) {
+                    val n = minOf(chunk, bytes.size - i)
+                    wire.send(T_FILE, bytes.copyOfRange(i, i + n)); i += n
+                }
+                wire.sendJson(JSONObject().put("t", "fileEnd").put("name", name))
+            } catch (e: Exception) {}
+        }.apply { isDaemon = true; start() }
     }
 
     fun hangup(reason: String?) {
