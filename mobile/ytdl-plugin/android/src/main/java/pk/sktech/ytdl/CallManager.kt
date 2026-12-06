@@ -224,6 +224,10 @@ class CallSession(
 
     companion object {
         const val RATE = 16000
+        // Hard ceiling on how much un-played audio may queue up (~40 ms per frame). Keeping this small
+        // is what keeps the DELAY low: if frames ever arrive in a burst (after a network stall) we drop
+        // the oldest so the talk stays close to real time instead of running a second behind.
+        const val MAX_PLAY_FRAMES = 8       // ~320 ms max backlog (was 32 → ~1.3 s of lag)
         const val VIDEO_WINDOW = 2          // frames allowed in flight before we wait for the far phone's ack
         const val Q_MIN = 22                // worst JPEG quality on a very slow link (still readable)
         const val Q_START = 40              // start mid so the first frames are light; adapts up on a fast link
@@ -251,7 +255,7 @@ class CallSession(
                     // runs away (> ~1.3 s) to cap latency; dropping too early was causing the choppy audio.
                     T_AUDIO -> if (accepted) {
                         val pcm = try { vdec.decode(p.copyOfRange(1, p.size)) } catch (e: Exception) { ByteArray(0) }
-                        if (pcm.isNotEmpty()) { while (playQ.size > 32) playQ.poll(); playQ.offer(pcm) }
+                        if (pcm.isNotEmpty()) { while (playQ.size >= MAX_PLAY_FRAMES) playQ.poll(); playQ.offer(pcm) }
                     }
                     // show the frame, then tell the sender we got it ("vack") so it releases a slot and
                     // sends the next — this is the backpressure that stops frames piling up on a slow link
@@ -437,7 +441,7 @@ class CallSession(
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                     .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                    .setBufferSizeInBytes(maxOf(min, 640 * 2 * 6)).setTransferMode(AudioTrack.MODE_STREAM).build()
+                    .setBufferSizeInBytes(maxOf(min, 640 * 2 * 3)).setTransferMode(AudioTrack.MODE_STREAM).build()
                 track.play()
                 // Adaptive jitter buffer: wait for a small cushion before playing, and re-fill whenever the
                 // network runs dry — this is what turns "ruk-ruk" (stuttering) audio into smooth speech on a

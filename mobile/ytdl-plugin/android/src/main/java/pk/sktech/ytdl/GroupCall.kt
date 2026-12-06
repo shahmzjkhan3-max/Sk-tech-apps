@@ -145,7 +145,7 @@ class GroupCall private constructor() {
                 var j = 3
                 for (i in pcm.indices) { pcm[i] = ((p[j].toInt() and 0xff) or (p[j + 1].toInt() shl 8)).toShort(); j += 2 }
                 val q = buffers.getOrPut(sid) { LinkedBlockingQueue() }
-                if (q.size > 16) q.clear()
+                while (q.size >= 10) q.poll()   // keep delay low: drop the oldest instead of letting it pile up
                 q.offer(pcm)
                 members[sid]?.let { it.lastSeen = System.currentTimeMillis() }
             }
@@ -213,7 +213,7 @@ class GroupCall private constructor() {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                     .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                    .setBufferSizeInBytes(maxOf(min, RATE)).setTransferMode(AudioTrack.MODE_STREAM).build()
+                    .setBufferSizeInBytes(maxOf(min, RATE / 2)).setTransferMode(AudioTrack.MODE_STREAM).build()
                 track.play()
                 val mix = IntArray(FRAME)
                 val out = ShortArray(FRAME)

@@ -53,10 +53,13 @@ class CallActivity : Activity(), CallUi {
     private var statusView: TextView? = null
     private var remoteVideo: ImageView? = null   // the big, full-screen view
     private var localVideo: ImageView? = null    // the small corner PiP view
+    private var callRoot: LinearLayout? = null   // the call screen root (for Picture-in-Picture)
+    private var videoWrapView: View? = null      // the video area kept visible in Picture-in-Picture
     private var remoteBig = true                 // false after a tap: our camera goes big, the peer small
     private var videoBtn: Button? = null         // the 🎥 toggle, kept in sync when video auto-starts
     private var inThread = false                 // true while viewing a contact's chat thread
     private var threadContact: Contact? = null
+    private var inAdmin = false                  // true while the admin panel is open (so Back returns to the list)
     private var busy: AlertDialog? = null
     private var pendingVideo = false
     private var startedAt = 0L
@@ -120,7 +123,14 @@ class CallActivity : Activity(), CallUi {
     // Phone's Back button: from a contact's chat, go back to the contacts list instead of closing the app.
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (inAdmin) { adminBack(); return }
         if (inThread && !mgr.inCall) { listScreen(); return }
+        // During a call, Back must NOT end it: a video call shrinks to a floating window, any call
+        // otherwise just goes to the background (it keeps running via the foreground service).
+        if (mgr.inCall) {
+            if (mgr.videoOn && Build.VERSION.SDK_INT >= 26) enterCallPip() else moveTaskToBack(true)
+            return
+        }
         @Suppress("DEPRECATION") super.onBackPressed()
     }
 
@@ -150,7 +160,7 @@ class CallActivity : Activity(), CallUi {
 
     // ============================================================== account gate
     private fun listScreen() {
-        inThread = false
+        inThread = false; inAdmin = false
         if (!acct.isLoggedIn()) { accountGate(); return }
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(14), dp(8), dp(14), dp(16)) }
         val who = acct.displayName().ifBlank { acct.handle() }
@@ -357,7 +367,9 @@ class CallActivity : Activity(), CallUi {
     }
 
     private fun adminListScreen(key: String, users: JSONArray) {
+        inAdmin = true
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
+        root.addView(bigBtn("← Wapis", "#1F2C34") { adminBack() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
         root.addView(tv("🛠 Admin — SK Call users", 20f, bold = true))
         root.addView(tv("Kaun log aapki app use kar rahe hain. Activate/Block aapki permission se.", 12f, Color.LTGRAY).apply { setPadding(0, dp(4), 0, dp(10)) })
         root.addView(bigBtn("⟳ Refresh", "#1F2C34") { adminPanel() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
@@ -387,8 +399,15 @@ class CallActivity : Activity(), CallUi {
         setContentView(ScrollView(this).apply { addView(root) })
     }
 
+    /** Leave the admin panel: back to the lock screen if this account itself is blocked, else the list. */
+    private fun adminBack() {
+        inAdmin = false
+        if (acct.blockedCached()) lockedScreen("Aapka account owner ne block kar diya hai. Owner se baat karein.") else listScreen()
+    }
+
     // ============================================================== locked (pending admin approval / blocked)
     private fun lockedScreen(msg: String) {
+        inAdmin = false
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(22), dp(50), dp(22), dp(22)) }
         root.addView(tv("🔒 SK Call", 24f, bold = true).apply { gravity = Gravity.CENTER })
         root.addView(tv(msg, 14f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(26)) })
@@ -844,6 +863,35 @@ class CallActivity : Activity(), CallUi {
         root.addView(emojiScroll)
         root.addView(inputRow)
         setContentView(root)
+        callRoot = root; videoWrapView = videoWrap
+    }
+
+    // ---------- Picture-in-Picture: keep the video call in a small floating window on Home ----------
+    /** When the user presses Home during a video call, shrink the call into a floating window so the
+     *  video + audio keep going while they use other apps (like WhatsApp). */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (mgr.inCall && mgr.videoOn && Build.VERSION.SDK_INT >= 26) enterCallPip()
+    }
+
+    private fun enterCallPip() {
+        try {
+            @Suppress("DEPRECATION")
+            val p = android.app.PictureInPictureParams.Builder()
+                .setAspectRatio(android.util.Rational(9, 16))
+                .build()
+            enterPictureInPictureMode(p)
+        } catch (e: Exception) {}
+    }
+
+    override fun onPictureInPictureModeChanged(isInPip: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPip, newConfig)
+        val root = callRoot ?: return
+        // In the small window show ONLY the video; restore the full screen (controls, chat) when back.
+        for (i in 0 until root.childCount) {
+            val v = root.getChildAt(i)
+            v.visibility = if (isInPip && v !== videoWrapView) View.GONE else View.VISIBLE
+        }
     }
 
     private fun addChat(line: String) {
