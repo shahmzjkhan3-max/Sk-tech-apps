@@ -55,6 +55,8 @@ class CallActivity : Activity(), CallUi {
     private var localVideo: ImageView? = null    // the small corner PiP view
     private var remoteBig = true                 // false after a tap: our camera goes big, the peer small
     private var videoBtn: Button? = null         // the 🎥 toggle, kept in sync when video auto-starts
+    private var inThread = false                 // true while viewing a contact's chat thread
+    private var threadContact: Contact? = null
     private var busy: AlertDialog? = null
     private var pendingVideo = false
     private var startedAt = 0L
@@ -115,6 +117,13 @@ class CallActivity : Activity(), CallUi {
         }
     }
 
+    // Phone's Back button: from a contact's chat, go back to the contacts list instead of closing the app.
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (inThread && !mgr.inCall) { listScreen(); return }
+        @Suppress("DEPRECATION") super.onBackPressed()
+    }
+
     override fun onResume() {
         super.onResume(); mgr.ui = this
         if (!mgr.inCall && AppLock.enabled(this) && !AppLock.unlocked && !prompting) showLocked()
@@ -126,6 +135,7 @@ class CallActivity : Activity(), CallUi {
 
     // ============================================================== account gate
     private fun listScreen() {
+        inThread = false
         if (!acct.isLoggedIn()) { accountGate(); return }
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(14), dp(8), dp(14), dp(16)) }
         val who = acct.displayName().ifBlank { acct.handle() }
@@ -457,6 +467,7 @@ class CallActivity : Activity(), CallUi {
 
     /** WhatsApp-style per-contact conversation: this contact's voice messages, with call/record actions. */
     private fun contactThread(c: Contact, refresh: Boolean = true) {
+        inThread = true; threadContact = c
         val name = c.name.ifBlank { c.handle }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")) }
         // top bar: back + name + voice/video call

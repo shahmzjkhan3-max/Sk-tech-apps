@@ -207,6 +207,8 @@ class CallSession(
     private var recordThread: Thread? = null
     private var playThread: Thread? = null
     private val playQ = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+    private val venc = VoiceEncoder()   // one per call (stateful ADPCM, carries across frames)
+    private val vdec = VoiceDecoder()
     // Keep the audio effects alive for the whole call. If these instances are garbage-collected the
     // hardware echo canceller silently turns off again — that was the echo. Released in close().
     private var aec: AcousticEchoCanceler? = null
@@ -248,7 +250,7 @@ class CallSession(
                     // Jitter buffer: absorb network bursts so voice doesn't break up. Only drop when it
                     // runs away (> ~1.3 s) to cap latency; dropping too early was causing the choppy audio.
                     T_AUDIO -> if (accepted) {
-                        val pcm = try { VoiceCodec.decode(p.copyOfRange(1, p.size)) } catch (e: Exception) { ByteArray(0) }
+                        val pcm = try { vdec.decode(p.copyOfRange(1, p.size)) } catch (e: Exception) { ByteArray(0) }
                         if (pcm.isNotEmpty()) { while (playQ.size > 32) playQ.poll(); playQ.offer(pcm) }
                     }
                     // show the frame, then tell the sender we got it ("vack") so it releases a slot and
@@ -413,8 +415,8 @@ class CallSession(
                     val n = rec.read(buf, 0, buf.size)
                     if (n > 0 && !micMuted) {
                         // compress (~8× smaller) so a weak network can carry the voice without lag/stutter
-                        val enc = try { VoiceCodec.encode(buf, n) } catch (e: Exception) { continue }
-                        try { wire.send(T_AUDIO, enc) } catch (e: Exception) { break }
+                        val enc = try { venc.encode(buf, n) } catch (e: Exception) { continue }
+                        if (enc.isNotEmpty()) try { wire.send(T_AUDIO, enc) } catch (e: Exception) { break }
                     }
                 }
             } catch (e: Exception) {
