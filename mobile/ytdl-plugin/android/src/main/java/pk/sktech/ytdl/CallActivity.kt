@@ -94,13 +94,6 @@ class CallActivity : Activity(), CallUi {
         prompting = true
         try { startActivityForResult(i, REQ_LOCK) } catch (e: Exception) { prompting = false; AppLock.unlocked = true; enterApp() }
     }
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_LOCK) {
-            prompting = false
-            if (resultCode == Activity.RESULT_OK) { AppLock.unlocked = true; enterApp() } else finish()
-        }
-    }
 
     override fun onNewIntent(intent: android.content.Intent?) {
         super.onNewIntent(intent)
@@ -707,6 +700,11 @@ class CallActivity : Activity(), CallUi {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_LOCK) {
+            prompting = false
+            if (resultCode == Activity.RESULT_OK) { AppLock.unlocked = true; enterApp() } else finish()
+            return
+        }
         if (requestCode != 70 || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         net.execute {
