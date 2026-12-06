@@ -54,6 +54,7 @@ class CallActivity : Activity(), CallUi {
     private var remoteVideo: ImageView? = null   // the big, full-screen view
     private var localVideo: ImageView? = null    // the small corner PiP view
     private var remoteBig = true                 // false after a tap: our camera goes big, the peer small
+    private var videoBtn: Button? = null         // the 🎥 toggle, kept in sync when video auto-starts
     private var busy: AlertDialog? = null
     private var pendingVideo = false
     private var startedAt = 0L
@@ -793,6 +794,7 @@ class CallActivity : Activity(), CallUi {
         val spkBtn = chip(if (speaker) "🔊 Speaker: On" else "🔈 Speaker") { }
         spkBtn.setOnClickListener { speaker = !speaker; mgr.setSpeaker(this, speaker); (spkBtn as Button).text = if (speaker) "🔊 Speaker: On" else "🔈 Speaker" }
         val vidBtn = chip(if (mgr.videoOn) "🎥 Video: On" else "🎥 Video") { }
+        videoBtn = vidBtn as Button
         vidBtn.setOnClickListener {
             if (mgr.videoOn) { mgr.stopVideo(); localVideo?.visibility = View.GONE; (vidBtn as Button).text = "🎥 Video" }
             else if (ensureCamPermission()) {
@@ -848,6 +850,11 @@ class CallActivity : Activity(), CallUi {
     override fun onPeerMedia(mic: Boolean, cam: Boolean) { main.post {
         statusView?.text = if (!mic) "${mgr.peerName} is muted" else "In call"
         if (!cam) (if (remoteBig) remoteVideo else localVideo)?.apply { visibility = View.GONE; setImageBitmap(null) }
+        // It's a video call: the other side turned their camera on → turn ours on automatically too.
+        if (cam && !mgr.videoOn && ensureCamPermission()) {
+            mgr.startVideo(this, front = true)
+            videoBtn?.text = "🎥 Video: On"
+        }
     } }
     override fun onVideoFrame(jpeg: ByteArray) { main.post {   // the OTHER person's camera
         val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return@post

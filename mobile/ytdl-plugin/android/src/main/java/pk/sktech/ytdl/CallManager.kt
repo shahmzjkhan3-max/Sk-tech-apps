@@ -3,8 +3,10 @@ package pk.sktech.ytdl
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.os.Build
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
@@ -116,10 +118,40 @@ class CallManager private constructor() {
     fun stopVideo() = session?.stopVideo()
     fun switchCamera() = session?.switchCamera()
     val videoOn get() = session?.videoOn == true
+    /**
+     * Route the call audio (call-scoped only — never changes the phone's saved settings).
+     *  speaker ON  → loudspeaker.
+     *  speaker OFF → a connected Bluetooth handsfree if present (needs SCO), else a wired headset
+     *                (routes on its own), else the earpiece.
+     */
     fun setSpeaker(ctx: Context, on: Boolean) {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = on }
+        try {
+            if (on) {
+                stopSco(am)
+                @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = true }
+            } else {
+                @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = false }
+                if (hasBluetoothHeadset(am)) startSco(am) else stopSco(am)
+                // a wired headset routes automatically once the speakerphone is off
+            }
+        } catch (e: Exception) {}
     }
+
+    private fun hasBluetoothHeadset(am: AudioManager): Boolean = try {
+        if (Build.VERSION.SDK_INT >= 23) am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            (Build.VERSION.SDK_INT >= 31 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+        } else @Suppress("DEPRECATION") am.isBluetoothScoAvailableOffCall
+    } catch (e: Exception) { false }
+
+    private fun startSco(am: AudioManager) {
+        try { am.startBluetoothSco(); @Suppress("DEPRECATION") run { am.isBluetoothScoOn = true } } catch (e: Exception) {}
+    }
+    private fun stopSco(am: AudioManager) {
+        try { @Suppress("DEPRECATION") run { am.isBluetoothScoOn = false }; am.stopBluetoothSco() } catch (e: Exception) {}
+    }
+
     /** Enter call audio routing (call-scoped only — does NOT change the phone's saved settings). */
     fun beginAudio(ctx: Context) {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -128,6 +160,7 @@ class CallManager private constructor() {
     /** Leave call audio routing and restore the phone to normal when the call ends. */
     fun endAudio(ctx: Context) {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        try { stopSco(am) } catch (e: Exception) {}
         try { @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = false } } catch (e: Exception) {}
         try { am.mode = AudioManager.MODE_NORMAL } catch (e: Exception) {}
     }
@@ -207,9 +240,9 @@ class CallSession(
             while (alive) {
                 val p = try { wire.recv() } catch (e: Exception) { break }
                 when (p[0].toInt()) {
-                    // keep the jitter buffer short: if it backs up (network burst), drop to ~2 frames so
-                    // audio stays near real-time instead of drifting seconds behind
-                    T_AUDIO -> if (accepted) { while (playQ.size > 6) playQ.poll(); playQ.offer(p.copyOfRange(1, p.size)) }
+                    // Jitter buffer: absorb network bursts so voice doesn't break up. Only drop when it
+                    // runs away (> ~1.3 s) to cap latency; dropping too early was causing the choppy audio.
+                    T_AUDIO -> if (accepted) { while (playQ.size > 32) playQ.poll(); playQ.offer(p.copyOfRange(1, p.size)) }
                     // show the frame, then tell the sender we got it ("vack") so it releases a slot and
                     // sends the next — this is the backpressure that stops frames piling up on a slow link
                     T_JPEG -> if (accepted) { mgr.uiVideo(p.copyOfRange(1, p.size)); try { wire.sendJson(JSONObject().put("t", "vack")) } catch (e: Exception) {} }
@@ -387,11 +420,20 @@ class CallSession(
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                     .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                    // small playback buffer = low latency (RATE bytes was ~0.5s of delay)
-                    .setBufferSizeInBytes(maxOf(min, 640 * 2 * 3)).setTransferMode(AudioTrack.MODE_STREAM).build()
+                    .setBufferSizeInBytes(maxOf(min, 640 * 2 * 6)).setTransferMode(AudioTrack.MODE_STREAM).build()
                 track.play()
+                // Adaptive jitter buffer: wait for a small cushion before playing, and re-fill whenever the
+                // network runs dry — this is what turns "ruk-ruk" (stuttering) audio into smooth speech on a
+                // high-latency / lossy link (e.g. an international call), at the cost of a little delay.
+                val PREBUFFER = 3            // ~120 ms cushion before (re)starting playback
+                var filling = true
                 while (alive && playThread === Thread.currentThread()) {
-                    val p = playQ.poll(400, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+                    if (filling) {
+                        if (playQ.size < PREBUFFER) { Thread.sleep(8); continue }
+                        filling = false      // cushion built: start draining
+                    }
+                    val p = playQ.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    if (p == null) { filling = true; continue }   // ran dry → rebuild the cushion before resuming
                     track.write(p, 0, p.size)
                 }
             } catch (e: Exception) {
