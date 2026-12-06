@@ -242,7 +242,10 @@ class CallSession(
                 when (p[0].toInt()) {
                     // Jitter buffer: absorb network bursts so voice doesn't break up. Only drop when it
                     // runs away (> ~1.3 s) to cap latency; dropping too early was causing the choppy audio.
-                    T_AUDIO -> if (accepted) { while (playQ.size > 32) playQ.poll(); playQ.offer(p.copyOfRange(1, p.size)) }
+                    T_AUDIO -> if (accepted) {
+                        val pcm = try { VoiceCodec.decode(p.copyOfRange(1, p.size)) } catch (e: Exception) { ByteArray(0) }
+                        if (pcm.isNotEmpty()) { while (playQ.size > 32) playQ.poll(); playQ.offer(pcm) }
+                    }
                     // show the frame, then tell the sender we got it ("vack") so it releases a slot and
                     // sends the next — this is the backpressure that stops frames piling up on a slow link
                     T_JPEG -> if (accepted) { mgr.uiVideo(p.copyOfRange(1, p.size)); try { wire.sendJson(JSONObject().put("t", "vack")) } catch (e: Exception) {} }
@@ -399,7 +402,9 @@ class CallSession(
                 while (alive && recordThread === Thread.currentThread()) {
                     val n = rec.read(buf, 0, buf.size)
                     if (n > 0 && !micMuted) {
-                        try { wire.send(T_AUDIO, buf.copyOf(n)) } catch (e: Exception) { break }
+                        // compress (~8× smaller) so a weak network can carry the voice without lag/stutter
+                        val enc = try { VoiceCodec.encode(buf, n) } catch (e: Exception) { continue }
+                        try { wire.send(T_AUDIO, enc) } catch (e: Exception) { break }
                     }
                 }
             } catch (e: Exception) {
