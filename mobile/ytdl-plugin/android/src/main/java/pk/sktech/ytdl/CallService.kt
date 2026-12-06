@@ -57,6 +57,10 @@ class CallService : Service() {
     private fun ensureHostIfOnline() { if (isOnline(this)) ensureHost() }
 
     private fun ensureHost() {
+        // Make sure this phone hosts the SAME call room the caller dials — callRoomFromHandle(myHandle).
+        // This is normally written at login, but re-assert it here so calls also work for sessions that
+        // were logged in on an older build (otherwise the host lands in a device-id room no one reaches).
+        ensureCallRoom(this)
         if (host == null) host = RemoteHost(applicationContext, null, RemoteClient.CALL_PORT, callMode = true, discover = false).also { it.start() }
     }
 
@@ -115,6 +119,21 @@ class CallService : Service() {
         const val ENDCALL = "pk.sktech.ytdl.CALL_END"
 
         private fun prefs(ctx: Context) = ctx.getSharedPreferences("sk_remote_host", Context.MODE_PRIVATE)
+
+        /** Guarantee call_room = callRoomFromHandle(myHandle) and a stable call_key exist, so this phone
+         *  hosts exactly the room a caller dials. Safe to call repeatedly (idempotent). */
+        fun ensureCallRoom(ctx: Context) {
+            val h = ctx.getSharedPreferences("sk_acct", Context.MODE_PRIVATE).getString("handle", "") ?: ""
+            if (h.isBlank()) return
+            val p = prefs(ctx)
+            val want = RemoteClient.callRoomFromHandle(h)
+            val e = p.edit()
+            if (p.getString("call_room", null) != want) e.putString("call_room", want)
+            if (p.getString("call_key", null) == null)
+                e.putString("call_key", java.security.SecureRandom().let { r -> val b = ByteArray(32); r.nextBytes(b); b.joinToString("") { "%02x".format(it) } })
+            e.apply()
+        }
+
         fun isOnline(ctx: Context) = prefs(ctx).getBoolean("call_online", false)
         private fun setOnline(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("call_online", on).apply()
 
