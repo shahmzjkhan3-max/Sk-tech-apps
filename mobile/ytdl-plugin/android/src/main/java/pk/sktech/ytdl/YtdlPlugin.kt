@@ -2,7 +2,10 @@ package pk.sktech.ytdl
 
 import android.app.Activity
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.provider.Settings
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -101,6 +104,54 @@ class YtdlPlugin : Plugin() {
     @PluginMethod
     fun openRemote(call: PluginCall) {
         activity.startActivity(Intent(context, RemoteActivity::class.java))
+        call.resolve()
+    }
+
+    // ---------- host: let your OWN other phone see & control THIS phone ----------
+    @PluginMethod
+    fun remoteHostStatus(call: PluginCall) {
+        call.resolve(JSObject()
+            .put("enabled", RemoteHost.isEnabled(context))
+            .put("hasPassword", RemoteHost.hasPassword(context))
+            .put("accessibility", RemoteInputService.available())
+            .put("running", RemoteHostService.instance != null)
+            .put("skId", RemoteHost.skIdOf(context))
+            .put("prettyId", RemoteHost.prettyId(context)))
+    }
+
+    @PluginMethod
+    fun remoteHostSetPassword(call: PluginCall) {
+        val pw = call.getString("pw") ?: ""
+        if (pw.length < 4) { call.reject("Password must be at least 4 characters."); return }
+        RemoteHost.setPassword(context, pw)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun remoteHostEnable(call: PluginCall) {
+        if (!RemoteHost.hasPassword(context)) { call.reject("Set a password for this phone first."); return }
+        val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        startActivityForResult(call, mgr.createScreenCaptureIntent(), "onHostProjection")
+    }
+
+    @ActivityCallback
+    private fun onHostProjection(call: PluginCall?, result: ActivityResult) {
+        if (result.resultCode != Activity.RESULT_OK || result.data == null) { call?.resolve(JSObject().put("enabled", false)); return }
+        RemoteHost.setEnabled(context, true)
+        RemoteHostService.start(context, result.resultCode, result.data!!)
+        call?.resolve(JSObject().put("enabled", true))
+    }
+
+    @PluginMethod
+    fun remoteHostStop(call: PluginCall) {
+        RemoteHost.setEnabled(context, false)
+        RemoteHostService.stop(context)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun openAccessibilitySettings(call: PluginCall) {
+        activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         call.resolve()
     }
 

@@ -3,6 +3,8 @@ package pk.sktech.ytdl
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -90,6 +92,11 @@ class RemoteActivity : Activity() {
         list.addView(bigButton("➕  Add a computer") { addComputer() }.apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(12)
         })
+        val hostOn = RemoteHost.isEnabled(this) && RemoteHostService.instance != null
+        list.addView(card(if (hostOn) "📱  This phone is shareable (ON)" else "📱  Let another phone control this phone",
+            "Your own other phone can then see and control this one. Tap to set up.", { hostDialog() }, { hostDialog() }).apply {
+            (layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(10)
+        })
         list.addView(text("🌍 Works from anywhere: on the same Wi-Fi it connects directly; on mobile data or in another country it connects through the internet automatically (still encrypted end-to-end). No VPN, no other app, no IP address needed.\n\nThe computer only has to be on, awake, with SK Downloader open (it can stay in the tray).\n\nLong-press a computer to rename or remove it.", 13f, Color.GRAY).apply { setPadding(0, dp(18), 0, 0) })
         list.addView(bigButton("Close", Color.parseColor("#334155")) { finish() }.apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(18)
@@ -98,6 +105,54 @@ class RemoteActivity : Activity() {
         applyInsets(scroll)
         setContentView(scroll)
         showSystemBars() // only after the screen exists (Samsung crashes otherwise)
+    }
+
+    // ------- host mode: this phone shows its screen to your other phone -------
+    private fun hostDialog() {
+        val on = RemoteHost.isEnabled(this) && RemoteHostService.instance != null
+        val acc = RemoteInputService.available()
+        val hasPw = RemoteHost.hasPassword(this)
+        val sk = RemoteClient.prettyId(RemoteHost.skIdOf(this))
+        val msg = StringBuilder()
+        msg.append("This phone's SK ID: $sk\n\n")
+        msg.append(if (hasPw) "✓ Password is set\n" else "✗ No password yet\n")
+        msg.append(if (acc) "✓ Control is allowed (Accessibility on)\n" else "✗ Control not allowed yet (Accessibility off) — you could see the screen but not tap\n")
+        msg.append(if (on) "✓ Sharing is ON\n" else "✗ Sharing is OFF\n")
+        msg.append("\nThe phone must be unlocked to be controlled. A notification always shows while it is shared.")
+        val items = arrayListOf<String>()
+        items.add(if (hasPw) "✏ Change password" else "🔑 Set password")
+        items.add("🖐 Allow control (Accessibility settings)")
+        items.add(if (on) "⏹ Stop sharing this phone" else "▶ Start sharing this phone")
+        dlg().setTitle("📱 Let another phone control this one").setMessage(msg.toString())
+            .setItems(items.toTypedArray()) { _, i ->
+                when (i) {
+                    0 -> ask("Remote password for this phone", "", true, hint = "at least 4 characters") { pw ->
+                        if (pw.length < 4) toast("Password must be at least 4 characters") else { RemoteHost.setPassword(this, pw); toast("Password saved"); hostDialog() }
+                    }
+                    1 -> { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); toast("Find “SK Downloader” and turn it on") }
+                    2 -> if (on) { RemoteHost.setEnabled(this, false); RemoteHostService.stop(this); toast("Sharing stopped"); showList() }
+                         else if (!hasPw) toast("Set a password first")
+                         else startHost()
+                }
+            }.setNegativeButton("Close", null).show()
+    }
+
+    private fun startHost() {
+        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+        try { startActivityForResult(mgr.createScreenCaptureIntent(), REQ_PROJECTION) }
+        catch (e: Exception) { toast("Could not start screen sharing: ${e.message}") }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PROJECTION) {
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                RemoteHost.setEnabled(this, true)
+                RemoteHostService.start(this, resultCode, data)
+                toast("This phone is now shareable. Keep it unlocked to allow control.")
+                showList()
+            } else toast("Screen sharing was not allowed.")
+        }
     }
 
     private fun manage(c: RemoteClient.Computer) {
@@ -783,6 +838,7 @@ class RemoteActivity : Activity() {
 
     companion object {
         private const val SENTINEL = "  "
+        private const val REQ_PROJECTION = 7801
         private val KEYS: List<Triple<String, String, List<String>>> = listOf(
             Triple("Esc", "esc", emptyList()), Triple("Tab", "tab", emptyList()), Triple("Enter", "enter", emptyList()),
             Triple("⌫", "backspace", emptyList()), Triple("Del", "delete", emptyList()),

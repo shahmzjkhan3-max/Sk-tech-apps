@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="remote_accessibility_desc">Turn this on only to let your own other phone control this phone through SK Remote, when you connect to it. It stays off until you start a remote session, and nothing is sent anywhere by itself.</string>
+</resources>
