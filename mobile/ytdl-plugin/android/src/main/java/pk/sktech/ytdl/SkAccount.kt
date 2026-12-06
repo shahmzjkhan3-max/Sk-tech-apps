@@ -34,7 +34,7 @@ class SkAccount(private val ctx: Context) {
 
     private val prefs = ctx.getSharedPreferences("sk_acct", Context.MODE_PRIVATE)
     private val http = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+        .dns(SkDns).connectTimeout(12, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
 
     fun isLoggedIn(): Boolean = prefs.getBoolean("in", false)
     fun handle(): String = prefs.getString("handle", "") ?: ""

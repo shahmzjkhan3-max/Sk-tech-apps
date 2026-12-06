@@ -46,7 +46,7 @@ import javax.crypto.spec.SecretKeySpec
  */
 class GroupCall private constructor() {
     private val main = Handler(Looper.getMainLooper())
-    private val http = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
+    private val http = OkHttpClient.Builder().dns(SkDns).pingInterval(20, TimeUnit.SECONDS).build()
 
     @Volatile private var ws: WebSocket? = null
     @Volatile private var alive = false

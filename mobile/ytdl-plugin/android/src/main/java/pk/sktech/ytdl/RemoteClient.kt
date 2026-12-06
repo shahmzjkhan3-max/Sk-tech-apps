@@ -23,6 +23,7 @@ import java.io.OutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -314,7 +315,7 @@ class RemoteClient(private val ctx: Context) {
             private val EOF = ByteArray(0)
             private val http: OkHttpClient by lazy {
                 OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS)
-                    .pingInterval(20, TimeUnit.SECONDS).build()
+                    .dns(SkDns).pingInterval(20, TimeUnit.SECONDS).build()
             }
         }
     }
@@ -568,5 +569,49 @@ class RemoteClient(private val ctx: Context) {
             if (n < 0 || n > limit) throw RemoteError("Bad data from the computer")
             return ByteArray(n).also { input.readFully(it) }
         }
+    }
+}
+
+/**
+ * DNS that survives flaky / blocking ISPs. Some networks (seen on a few Pakistani ISPs) fail to
+ * resolve *.workers.dev, so the SK relay host looks "offline" even though the internet works. We try
+ * the phone's normal DNS first; if that returns nothing, we resolve the name over Cloudflare
+ * DNS-over-HTTPS hitting the literal IP 1.1.1.1 (no DNS needed to reach it) and connect by address.
+ * Plugged into every OkHttp client that talks to the relay. It only resolves names — all call/message
+ * data stays end-to-end encrypted.
+ */
+object SkDns : Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+        try {
+            val sys = Dns.SYSTEM.lookup(hostname)
+            if (sys.isNotEmpty()) return sys
+        } catch (e: Exception) { /* fall through to DoH */ }
+        val doh = resolveDoh(hostname)
+        if (doh.isNotEmpty()) return doh
+        throw java.net.UnknownHostException(hostname)
+    }
+
+    private fun resolveDoh(host: String): List<InetAddress> {
+        for (base in listOf("https://1.1.1.1/dns-query", "https://1.0.0.1/dns-query")) {
+            for (type in listOf(1, 28)) {   // 1 = A (IPv4), 28 = AAAA (IPv6)
+                try {
+                    val url = java.net.URL("$base?name=$host&type=$type")
+                    val c = url.openConnection() as javax.net.ssl.HttpsURLConnection
+                    c.setRequestProperty("accept", "application/dns-json")
+                    c.connectTimeout = 4000; c.readTimeout = 4000
+                    val body = c.inputStream.bufferedReader().use { it.readText() }
+                    val ans = JSONObject(body).optJSONArray("Answer") ?: continue
+                    val out = ArrayList<InetAddress>()
+                    for (i in 0 until ans.length()) {
+                        val a = ans.getJSONObject(i)
+                        if (a.optInt("type") == type) {
+                            try { out.add(InetAddress.getByName(a.getString("data"))) } catch (e: Exception) {}
+                        }
+                    }
+                    if (out.isNotEmpty()) return out
+                } catch (e: Exception) { /* try the next endpoint / type */ }
+            }
+        }
+        return emptyList()
     }
 }

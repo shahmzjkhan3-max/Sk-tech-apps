@@ -491,7 +491,7 @@ class RemoteHost(
         private val INFO = "SK Remote v1".toByteArray()
         private val http: OkHttpClient by lazy {
             OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS)
-                .pingInterval(20, TimeUnit.SECONDS).build()
+                .dns(SkDns).pingInterval(20, TimeUnit.SECONDS).build()
         }
 
         private fun sha(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }

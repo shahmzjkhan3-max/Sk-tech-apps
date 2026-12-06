@@ -38,7 +38,7 @@ class LocationService : Service(), LocationListener {
     private var ws: WebSocket? = null
     private val main = Handler(Looper.getMainLooper())
     private var pinger: Runnable? = null
-    private val http = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
+    private val http = OkHttpClient.Builder().dns(SkDns).pingInterval(20, TimeUnit.SECONDS).build()
     private var myId = ""; private var myName = ""
     @Volatile private var last: Location? = null
 

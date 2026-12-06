@@ -761,7 +761,6 @@ class CallActivity : Activity(), CallUi {
         val chat = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         chatBox = chat
         val chatScroll = ScrollView(this).apply { addView(chat) }
-        root.addView(chatScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
 
         val input = EditText(this).apply {
             hint = "Message…"; setHintTextColor(Color.GRAY); setTextColor(Color.WHITE)
@@ -776,7 +775,7 @@ class CallActivity : Activity(), CallUi {
                 setOnClickListener { input.append(e) }
             })
         }
-        root.addView(HorizontalScrollView(this).apply { addView(emojiRow) })
+        val emojiScroll = HorizontalScrollView(this).apply { addView(emojiRow) }
 
         val inputRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         inputRow.addView(chip("📎") { pickAttachment() })
@@ -785,10 +784,9 @@ class CallActivity : Activity(), CallUi {
             val t = input.text.toString().trim()
             if (t.isNotEmpty()) { mgr.sendChat(t); addChat("Main: $t"); input.setText("") }
         })
-        root.addView(inputRow)
 
-        // controls
-        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(12), 0, 0) }
+        // controls (horizontally scrollable so all buttons fit on any screen)
+        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(4)) }
         var muted = false; var speaker = mgr.videoOn   // video call starts on loudspeaker
         val muteBtn = chip("🎤 Mute") { }
         muteBtn.setOnClickListener { muted = !muted; mgr.setMicMuted(muted); (muteBtn as Button).text = if (muted) "🔇 Unmute" else "🎤 Mute" }
@@ -804,11 +802,18 @@ class CallActivity : Activity(), CallUi {
         }
         val swBtn = chip("🔄 Flip") { mgr.switchCamera() }
         controls.addView(muteBtn); controls.addView(spkBtn); controls.addView(vidBtn); controls.addView(swBtn)
-        controls.addView(bigBtn("☎ Hang up", "#dc2626") { mgr.hangup(null); finish() },
+        controls.addView(bigBtn("☎ Hang up", "#dc2626") { mgr.hangup(null) },
             LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(10) })
-        root.addView(controls)
+        val controlsScroll = HorizontalScrollView(this).apply { addView(controls); isHorizontalScrollBarEnabled = false }
+
+        // Layout order: video on top, call controls under it, the chat fills the middle, and the message
+        // box sits at the very BOTTOM — so with adjustResize the Send button always rides just above the
+        // keyboard instead of hiding behind it.
+        root.addView(controlsScroll)
+        root.addView(chatScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        root.addView(emojiScroll)
+        root.addView(inputRow)
         setContentView(root)
-        if (mgr.inCall && !mgr.isIncoming) { /* waiting for accept */ }
     }
 
     private fun addChat(line: String) {
@@ -837,7 +842,8 @@ class CallActivity : Activity(), CallUi {
         startedAt = System.currentTimeMillis(); main.post(timer); toast("Connected")
         if (pendingVideo) { pendingVideo = false; if (ensureCamPermission()) mgr.startVideo(this, front = true) }
     } }
-    override fun onEnded(reason: String?) { main.post { reason?.let { toast(it) }; finish() } }
+    // Call ended/disconnected: DON'T close the app — go back to the contacts list so it stays open.
+    override fun onEnded(reason: String?) { main.post { reason?.let { toast(it) }; if (isFinishing) return@post; try { listScreen() } catch (e: Exception) {} } }
     override fun onChat(text: String) { main.post { addChat("${mgr.peerName}: $text") } }
     override fun onPeerMedia(mic: Boolean, cam: Boolean) { main.post {
         statusView?.text = if (!mic) "${mgr.peerName} is muted" else "In call"
