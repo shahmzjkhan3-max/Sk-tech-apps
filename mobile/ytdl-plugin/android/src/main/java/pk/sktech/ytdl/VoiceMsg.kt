@@ -83,8 +83,24 @@ class VoiceMsg(private val ctx: Context) {
         return id
     }
 
+    /** Save a copy of a note I sent, so it shows (on the right) in that contact's thread. */
+    fun saveOutgoing(to: String, bytes: ByteArray): String {
+        val id = "out_" + System.currentTimeMillis() + "_" + (Math.random() * 1e6).toInt()
+        File(dir, "$id.m4a").writeBytes(bytes)
+        val arr = list()
+        arr.put(JSONObject().put("id", id).put("from", to).put("to", to).put("dir", "out").put("ts", System.currentTimeMillis()).put("played", true))
+        save(arr)
+        return id
+    }
+
     fun list(): JSONArray = try { JSONArray(prefs.getString("list", "[]")) } catch (e: Exception) { JSONArray() }
-    fun unplayedCount(): Int { val a = list(); var n = 0; for (i in 0 until a.length()) if (!a.getJSONObject(i).optBoolean("played")) n++; return n }
+    fun unplayedCount(): Int { val a = list(); var n = 0; for (i in 0 until a.length()) if (!a.getJSONObject(i).optBoolean("played") && a.getJSONObject(i).optString("dir") != "out") n++; return n }
+    /** Notes exchanged with one contact (incoming from them + outgoing to them), oldest first. */
+    fun listFor(handle: String): JSONArray {
+        val a = list(); val out = JSONArray()
+        for (i in 0 until a.length()) { val o = a.getJSONObject(i); if (o.optString("from") == handle || o.optString("to") == handle) out.put(o) }
+        return out
+    }
     fun fileFor(id: String): File = File(dir, "$id.m4a")
 
     fun markPlayed(id: String) {

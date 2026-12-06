@@ -202,6 +202,9 @@ class FindActivity : Activity() {
     // =============================================================== family group setup
     private fun groupSetup() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(20), dp(24), dp(20), dp(20)) }
+        // Back to the map — only when a group is already set up (so first-time setup isn't skippable)
+        if (LocationService.isConfigured(this))
+            root.addView(bigBtn("← Wapis (map)", "#334155") { mapScreen() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
         root.addView(tv("📍 Family group", 22f, bold = true))
         root.addView(tv("Logged in as: ${acct.displayName().ifBlank { acct.handle() }}", 13f, Color.LTGRAY).apply { setPadding(0, dp(4), 0, dp(2)) })
         root.addView(tv("Ghar walon ke saath ek group banayein — sab yahi group name aur group password daalein, to ek dusre ki live location dekh sakenge. (Ye group password aap ke login password se alag hai — sirf family circle ke liye.)", 13f, Color.LTGRAY).apply { setPadding(0, dp(6), 0, dp(16)) })
@@ -318,9 +321,26 @@ class FindActivity : Activity() {
         val list = listView ?: return
         list.removeAllViews()
         if (members.isEmpty()) { list.addView(tv("Abhi koi device nahi. Doosre phone par bhi yahi family group name+password daalein aur Sharing on karein.", 13f, Color.LTGRAY)); return }
+        // "show whole group" reset — handy after viewing one person's single location
+        list.addView(tv("👥 Sab (poora group) dekhein", 14f, Color.parseColor("#93c5fd")).apply {
+            setPadding(dp(8), dp(6), dp(8), dp(6)); setOnClickListener { web?.evaluateJavascript("showAll();", null); toast("Poora group") }
+        })
         for (m in members) {
             list.addView(tv("${if (m.me) "📱 " else "👤 "}${m.name}  ·  ${ago(m.ts)}", 15f).apply {
-                setPadding(dp(8), dp(8), dp(8), dp(8)); setOnClickListener { web?.evaluateJavascript("focusOn('${m.id}');", null) }
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                // tap = zoom to this person; long-press = single-location mode (only this person on the map)
+                setOnClickListener { web?.evaluateJavascript("focusOn('${m.id}');", null) }
+                setOnLongClickListener {
+                    dlg().setTitle(m.name)
+                        .setItems(arrayOf("📍 Sirf isi ki location (single)", "🔍 Map par zoom", "👥 Poora group")) { _, i ->
+                            when (i) {
+                                0 -> { web?.evaluateJavascript("showOnly('${m.id}');", null); toast("Sirf ${m.name}") }
+                                1 -> web?.evaluateJavascript("focusOn('${m.id}');", null)
+                                2 -> { web?.evaluateJavascript("showAll();", null); toast("Poora group") }
+                            }
+                        }.setNegativeButton("Cancel", null).show()
+                    true
+                }
             })
         }
     }
@@ -399,10 +419,13 @@ class FindActivity : Activity() {
 <body><div id="map"></div><script>
 var map=L.map('map',{zoomControl:true}).setView([24.86,67.0],11);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
-var markers={}, firstFit=true;
+var markers={}, firstFit=true, onlyId=null, lastList=[];
 function setMembers(list){
+  lastList=list;
+  // when a single person is selected, only show that one on the map
+  var shown = onlyId ? list.filter(function(m){return m.id==onlyId;}) : list;
   var ids={};
-  list.forEach(function(m){
+  shown.forEach(function(m){
     ids[m.id]=1;
     var ll=[m.lat,m.lon];
     if(markers[m.id]){markers[m.id].setLatLng(ll);}
@@ -410,12 +433,16 @@ function setMembers(list){
     markers[m.id].bindPopup('<b>'+(m.me?'📱 ':'')+escapeHtml(m.name)+'</b>');
   });
   for(var id in markers){ if(!ids[id]){ map.removeLayer(markers[id]); delete markers[id]; } }
-  if(firstFit && list.length){ firstFit=false;
-    if(list.length==1){ map.setView([list[0].lat,list[0].lon],16); }
-    else{ map.fitBounds(list.map(function(m){return [m.lat,m.lon];}),{padding:[40,40]}); }
+  if(firstFit && shown.length){ firstFit=false;
+    if(shown.length==1){ map.setView([shown[0].lat,shown[0].lon],16); }
+    else{ map.fitBounds(shown.map(function(m){return [m.lat,m.lon];}),{padding:[40,40]}); }
   }
 }
 function focusOn(id){ if(markers[id]){ map.setView(markers[id].getLatLng(),16); markers[id].openPopup(); } }
+// single-location mode: show only this person
+function showOnly(id){ onlyId=id; firstFit=true; setMembers(lastList); }
+// back to the whole family group
+function showAll(){ onlyId=null; firstFit=true; setMembers(lastList); }
 function escapeHtml(s){ return (s||'').replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
 </script></body></html>
 """.trimIndent()

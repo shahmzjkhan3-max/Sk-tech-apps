@@ -140,7 +140,7 @@ class CallActivity : Activity(), CallUi {
         val contacts = loadContacts()
         if (contacts.isEmpty())
             root.addView(tv("Abhi koi contact nahi. Neeche hare button se kisi ki SK ID add karein, phir call/message.", 13f, waSub()).apply { setPadding(dp(4), dp(8), 0, dp(8)) })
-        for (c in contacts) root.addView(chatRow(c.name.ifBlank { c.handle }, "SK ID ${c.handle}") { contactMenu(c) })
+        for (c in contacts) root.addView(chatRow(c.name.ifBlank { c.handle }, "SK ID ${c.handle}") { contactThread(c) })
 
         // fixed green top bar + scrolling content + a WhatsApp-style green FAB for a new contact
         val sv = ScrollView(this).apply { addView(root); layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f) }
@@ -437,6 +437,67 @@ class CallActivity : Activity(), CallUi {
         }
     }
 
+    /** WhatsApp-style per-contact conversation: this contact's voice messages, with call/record actions. */
+    private fun contactThread(c: Contact, refresh: Boolean = true) {
+        val name = c.name.ifBlank { c.handle }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")) }
+        // top bar: back + name + voice/video call
+        col.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#1F2C34")); setPadding(dp(10), dp(10), dp(12), dp(10))
+            addView(Button(this@CallActivity).apply { text = "←"; textSize = 18f; setTextColor(Color.WHITE); isAllCaps = false; background = null; setOnClickListener { listScreen() } })
+            addView(avatar(name, 40))
+            addView(LinearLayout(this@CallActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(tv(name, 17f, Color.WHITE, bold = true)); addView(tv("SK ID ${c.handle}", 12f, waSub()))
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(Button(this@CallActivity).apply { text = "📞"; textSize = 18f; isAllCaps = false; background = null; setOnClickListener { pendingVideo = false; startCall(c) } })
+            addView(Button(this@CallActivity).apply { text = "🎥"; textSize = 18f; isAllCaps = false; background = null; setOnClickListener { pendingVideo = true; startCall(c) } })
+            addView(Button(this@CallActivity).apply { text = "⋮"; textSize = 18f; setTextColor(Color.WHITE); isAllCaps = false; background = null; setOnClickListener { contactMenu(c) } })
+        })
+        // conversation (voice messages exchanged with this contact)
+        val thread = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(10), dp(10), dp(10)) }
+        val notes = vm.listFor(c.handle)
+        if (notes.length() == 0)
+            thread.addView(tv("Abhi is contact se koi voice message nahi. Neeche 🎤 se voice message bhejein, ya upar 📞 se call karein.", 13f, waSub()).apply { setPadding(dp(6), dp(10), dp(6), dp(10)) })
+        for (i in 0 until notes.length()) {
+            val n = notes.getJSONObject(i)
+            val id = n.optString("id"); val out = n.optString("dir") == "out"; val played = n.optBoolean("played")
+            val bubble = tv("${if (out) "🎤 Aap" else if (played) "🎧" else "🔵"}  Voice message  ·  ${timeShort(n.optLong("ts"))}", 14f, Color.parseColor("#E9EDEF")).apply {
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.parseColor(if (out) "#005C4B" else "#1F2C34")) }
+                setOnClickListener { vm.play(id) { main.post { toast("Khatam") } }; toast("Chal raha hai…") }
+                setOnLongClickListener { vm.delete(id); contactThread(c); true }
+            }
+            thread.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = if (out) Gravity.END else Gravity.START
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) }
+                addView(bubble, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            })
+        }
+        col.addView(ScrollView(this).apply { addView(thread) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        // bottom action bar
+        col.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#111B21")); setPadding(dp(12), dp(10), dp(12), dp(10))
+            addView(tv("Voice message bhejein", 15f), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(TextView(this@CallActivity).apply {
+                text = "🎤"; textSize = 22f; gravity = Gravity.CENTER
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(waGreen()) }
+                layoutParams = LinearLayout.LayoutParams(dp(50), dp(50))
+                setOnClickListener { recordAndSend(listOf(c)) }
+            })
+        })
+        setContentView(col)
+        // fetch any waiting voice messages once, then refresh this thread (refresh=false → no re-poll loop)
+        if (refresh) pollInbox { contactThread(c, refresh = false) }
+    }
+
+    private fun timeShort(ts: Long): String {
+        if (ts <= 0) return ""
+        return android.text.format.DateFormat.format("dd MMM, hh:mm a", ts).toString()
+    }
+
     private fun contactMenu(c: Contact) {
         dlg().setTitle(c.name.ifBlank { c.handle })
             .setItems(arrayOf("📞  Voice call", "🎥  Video call", "💬  Message", "🎤  Voice message bhejein", "🗑  Remove")) { _, i ->
@@ -500,7 +561,7 @@ class CallActivity : Activity(), CallUi {
                 val b64 = android.util.Base64.encodeToString(sealed, android.util.Base64.NO_WRAP)
                 if (b64.length > 200000) { fail++; continue }
                 val r = acct.deposit(c.handle, b64)
-                if (r.ok) ok++ else fail++
+                if (r.ok) { ok++; try { vm.saveOutgoing(c.handle, bytes) } catch (e: Exception) {} } else fail++
             }
             main.post {
                 hideBusy()
@@ -563,7 +624,10 @@ class CallActivity : Activity(), CallUi {
                 val (conn, _) = client.connectRelay(RemoteClient.callRoomFromHandle(c.handle), null, pub, intent = "call") { }
                 main.post { hideBusy(); mgr.ui = this; mgr.startOutgoing(this, wireOf(conn), c.name.ifBlank { c.handle }); callScreen() }
                 return@execute
-            } catch (e: RemoteClient.RemoteError) { last = e.message } catch (e: Throwable) { last = e.message ?: e.javaClass.simpleName }
+            } catch (e: RemoteClient.RemoteError) {
+                // "offline" = peer not present in the call room → give a CALL-appropriate message, not the desktop one
+                last = if (e.code == "offline") "${c.name.ifBlank { c.handle }} abhi call ke liye online nahi.\n\nUn ke phone par SK Call khula ho aur “Available for calls” ON ho — phir dobara call karein. (Voice message abhi bhi bhej sakte hain — woh baad mein mil jayega.)" else e.message
+            } catch (e: Throwable) { last = e.message ?: e.javaClass.simpleName }
             main.post {
                 hideBusy()
                 dlg().setTitle("Call na ho saki").setMessage(last ?: "Woh abhi call ke liye online nahi.\n\nUn ke phone par SK Call → “Available for calls” on hona chahiye.")
