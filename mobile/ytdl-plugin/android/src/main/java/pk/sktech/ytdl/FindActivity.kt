@@ -3,8 +3,10 @@ package pk.sktech.ytdl
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -19,46 +21,170 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Executors
 
 /**
- * 📍 SK Find Me — a private, end-to-end-encrypted "find my family" map. Everyone in the family types
- * the same email + group password once; their phones then share live location with each other only,
- * encrypted so the service cannot read it. Live (pushed, never polled) so there is no lag or stale
- * dot. Consensual by design: a phone only appears when its owner turns sharing on.
+ * 📍 SK Find Me — a private, end-to-end-encrypted "find my family" map.
+ *
+ * You sign in with the SAME SK ID + password as SK Call (one account for both apps, approved by the
+ * same owner/admin). After that you join a family group (a shared group name + password), and your
+ * phones share live location with that group only, encrypted so the service cannot read it. Live
+ * (pushed, never polled) so there is no lag. Consensual: a phone only appears when its owner turns
+ * sharing on.
  */
 class FindActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
+    private val net = Executors.newSingleThreadExecutor()
+    private val acct by lazy { SkAccount(this) }
+    private val client by lazy { RemoteClient(this) }
     private var web: WebView? = null
     private var listView: LinearLayout? = null
+    private var busy: AlertDialog? = null
+    private val handleRe = Regex("^[a-z0-9_.]{3,24}$")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!LocationService.isConfigured(this)) setupScreen() else mapScreen()
+        route()
     }
 
     override fun onDestroy() { LocBus.listener = null; super.onDestroy() }
 
-    // =============================================================== setup
-    private fun setupScreen() {
+    private fun route() {
+        if (!acct.isLoggedIn()) { accountGate(); return }
+        if (!LocationService.isConfigured(this)) groupSetup() else mapScreen()
+        net.execute { if (!acct.myActive()) main.post { lockedScreen("Aapka account abhi active nahi (owner ne pending/block rakha hai). Owner se activate karwayein.") } }
+    }
+
+    // =============================================================== account (same as SK Call)
+    private fun accountGate() {
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(22), dp(40), dp(22), dp(22)) }
+        root.addView(tv("📍 SK Find Me", 26f, bold = true).apply { gravity = Gravity.CENTER })
+        root.addView(tv("Wahi SK ID + password jo SK Call mein hai, usi se yahan bhi login karein. Nayi ID yahan bhi ban sakti hai (owner activate karega).", 13f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(26)) })
+        root.addView(bigBtn("Login (SK ID)", "#2563eb") { loginForm() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+        root.addView(bigBtn("Nayi SK ID banayein", "#334155") { signupForm() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    private fun signupForm() {
+        val id = field("SK ID (username) — unique", false)
+        val nm = field("Aapka naam", false)
+        val pw = field("Password", true)
+        formDialog("Nayi SK ID", listOf(tvHint("Sirf chhote letters, numbers, _ ya . (3–24)"), id, nm, pw)) {
+            val h = id.text.toString().trim().lowercase(); val p = pw.text.toString()
+            if (!handleRe.matches(h)) { toast("SK ID theek nahi"); return@formDialog }
+            if (p.length < 4) { toast("Password kam az kam 4 characters"); return@formDialog }
+            showBusy("SK ID bana rahe hain…")
+            net.execute {
+                val r = acct.signup(h, p, nm.text.toString().trim(), client.myPubHex(), "[]")
+                main.post {
+                    hideBusy()
+                    when {
+                        r.ok -> lockedScreen("Aapki SK ID ban gayi:\n\n$h\n\nAb owner (admin) ise activate karega, phir Find Me chalega.")
+                        r.reason == "taken" -> toast("Yeh SK ID li ja chuki hai — doosri chunein")
+                        r.reason == "net" -> toast("Relay se raabta nahi")
+                        else -> toast("Nahi ban saki (${r.reason})")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun loginForm() {
+        val id = field("SK ID", false); val pw = field("Password", true)
+        formDialog("Login", listOf(id, pw)) {
+            val h = id.text.toString().trim().lowercase(); val p = pw.text.toString()
+            if (!handleRe.matches(h) || p.isEmpty()) { toast("SK ID aur password likhein"); return@formDialog }
+            showBusy("Login ho raha hai…")
+            net.execute {
+                val r = acct.login(h, p)
+                main.post {
+                    hideBusy()
+                    when {
+                        r.ok -> if (r.active) route() else lockedScreen("Yeh SK ID abhi active nahi (owner ki approval ka intezaar ya block).")
+                        r.reason == "badpass" -> toast("SK ID ya password galat")
+                        r.reason == "notfound" -> toast("Yeh SK ID maujood nahi — pehle banayein")
+                        else -> toast("Login nahi hua (${r.reason})")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun lockedScreen(msg: String) {
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(22), dp(50), dp(22), dp(22)) }
+        root.addView(tv("🔒 SK Find Me", 24f, bold = true).apply { gravity = Gravity.CENTER })
+        root.addView(tv(msg, 14f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(26)) })
+        root.addView(bigBtn("⟳ Dobara check karein", "#2563eb") { recheckActive() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+        root.addView(bigBtn("🛠 Admin panel (owner)", "#334155") { adminPanel() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+        root.addView(bigBtn("🚪 Logout", "#dc2626") { acct.logout(); route() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    private fun recheckActive() {
+        showBusy("Check kar rahe hain…")
+        net.execute { val a = acct.myActive(); main.post { hideBusy(); if (a) { toast("Activate ho gaya ✅"); route() } else toast("Abhi bhi owner ki approval ka intezaar") } }
+    }
+
+    // =============================================================== admin (same registry as SK Call)
+    private fun adminPanel() {
+        ask("Admin key", true, "Sirf aap ke paas") { key ->
+            if (key.length < 6) { toast("Admin key kam az kam 6 characters"); return@ask }
+            showBusy("Khol rahe hain…")
+            net.execute { val u = acct.adminList(key); main.post { hideBusy(); if (u == null) toast("Admin key galat ya relay se raabta nahi") else adminListScreen(key, u) } }
+        }
+    }
+
+    private fun adminListScreen(key: String, users: JSONArray) {
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
+        root.addView(tv("🛠 Admin — SK users", 20f, bold = true))
+        root.addView(tv("Yehi list SK Call aur SK Find dono ke liye hai. Activate/Block dono par lagta hai.", 12f, Color.LTGRAY).apply { setPadding(0, dp(4), 0, dp(10)) })
+        root.addView(bigBtn("⟳ Refresh", "#334155") { adminPanel() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        root.addView(bigBtn("← Wapis", "#334155") { route() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        if (users.length() == 0) root.addView(tv("Abhi koi user nahi.", 14f, Color.LTGRAY))
+        for (i in 0 until users.length()) {
+            val u = users.getJSONObject(i)
+            val h = u.optString("handle"); val nm = u.optString("name"); val active = u.optBoolean("active")
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.parseColor("#1e293b")) }
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) }
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+            }
+            val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            info.addView(tv("${nm.ifBlank { h }}  ·  ${if (active) "🟢 Active" else "🔴 Blocked"}", 16f))
+            info.addView(tv("SK ID $h", 12f, Color.LTGRAY))
+            row.addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            row.addView(pill(if (active) "Block" else "Activate") {
+                showBusy("…")
+                net.execute { val ok = acct.adminSetActive(key, h, !active); main.post { hideBusy(); if (!ok) toast("Nahi ho saka") else net.execute { val u2 = acct.adminList(key); main.post { if (u2 != null) adminListScreen(key, u2) } } } }
+            })
+            root.addView(row)
+        }
+        setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    // =============================================================== family group setup
+    private fun groupSetup() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(20), dp(24), dp(20), dp(20)) }
-        root.addView(tv("📍 SK Find Me", 24f, bold = true))
-        root.addView(tv("Apne gharane ke devices ko ek private, encrypted map par dekhein. Har device par yahi email aur group password daalein — sab ek group mein aa jayenge. Data sirf aapke beech encrypted rahega (Google ki tarah leak nahi).", 14f, Color.LTGRAY).apply { setPadding(0, dp(6), 0, dp(16)) })
-        val email = EditText(this).apply { hint = "Email (group ki pehchaan)"; setText(LocationService.prefs(this@FindActivity).getString("email", "")); inputType = InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS or InputType.TYPE_CLASS_TEXT; setHintTextColor(Color.GRAY); setTextColor(Color.WHITE) }
+        root.addView(tv("📍 Family group", 22f, bold = true))
+        root.addView(tv("Logged in as: ${acct.displayName().ifBlank { acct.handle() }}", 13f, Color.LTGRAY).apply { setPadding(0, dp(4), 0, dp(2)) })
+        root.addView(tv("Ghar walon ke saath ek group banayein — sab yahi group name aur group password daalein, to ek dusre ki live location dekh sakenge. (Ye group password aap ke login password se alag hai — sirf family circle ke liye.)", 13f, Color.LTGRAY).apply { setPadding(0, dp(6), 0, dp(16)) })
+        val grp = EditText(this).apply { hint = "Family group name (e.g. sk-family)"; setText(LocationService.prefs(this@FindActivity).getString("email", "")); inputType = InputType.TYPE_CLASS_TEXT; setHintTextColor(Color.GRAY); setTextColor(Color.WHITE) }
         val pw = EditText(this).apply { hint = "Group password (sab same rakhein)"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD; setHintTextColor(Color.GRAY); setTextColor(Color.WHITE) }
-        val nameE = EditText(this).apply { hint = "Is device ka naam (e.g. Abba, Ammi, Ali)"; setHintTextColor(Color.GRAY); setTextColor(Color.WHITE) }
-        root.addView(email); root.addView(pw); root.addView(nameE)
+        root.addView(grp); root.addView(pw)
         root.addView(bigBtn("Start", "#2563eb") {
-            val e = email.text.toString().trim(); val p = pw.text.toString()
-            if (e.length < 3 || p.length < 4) { toast("Email aur kam az kam 4 character ka password daalein"); return@bigBtn }
+            val e = grp.text.toString().trim(); val p = pw.text.toString()
+            if (e.length < 3 || p.length < 4) { toast("Group name aur kam az kam 4 character ka password daalein"); return@bigBtn }
             LocationService.setCreds(this, e, p)
-            LocationService.prefs(this).edit().putString("my_name", nameE.text.toString().trim().ifBlank { null }).apply()
-            requestLocThenStart()
-            mapScreen()
+            LocationService.prefs(this).edit().putString("my_name", acct.displayName().ifBlank { acct.handle() }).apply()
+            requestLocThenStart(); mapScreen()
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(16) })
-        setContentView(root)
+        root.addView(bigBtn("🚪 Logout", "#dc2626") { acct.logout(); route() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(20) })
+        setContentView(ScrollView(this).apply { addView(root) })
     }
 
     // =============================================================== map
@@ -85,7 +211,7 @@ class FindActivity : Activity() {
         }
         paintShare()
         bar.addView(shareBtn)
-        bar.addView(Button(this).apply { text = "⚙"; setTextColor(Color.WHITE); isAllCaps = false; setOnClickListener { setupScreen() } })
+        bar.addView(Button(this).apply { text = "⚙"; setTextColor(Color.WHITE); isAllCaps = false; setOnClickListener { settingsMenu() } })
         root.addView(bar, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
 
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.argb(220, 11, 18, 32)); setPadding(dp(8), dp(8), dp(8), dp(8)) }
@@ -97,15 +223,24 @@ class FindActivity : Activity() {
         render(LocBus.snapshot())
     }
 
+    private fun settingsMenu() {
+        dlg().setTitle("SK Find Me")
+            .setItems(arrayOf("👨‍👩‍👧 Family group badlein", "🛠 Admin panel (owner)", "🚪 Logout")) { _, i ->
+                when (i) {
+                    0 -> groupSetup()
+                    1 -> adminPanel()
+                    2 -> { acct.logout(); route() }
+                }
+            }.setNegativeButton("Cancel", null).show()
+    }
+
     private fun render(members: List<LocBus.Member>) {
-        // push to the map
         val arr = JSONArray()
         for (m in members) arr.put(JSONObject().put("id", m.id).put("name", m.name).put("lat", m.lat).put("lon", m.lon).put("acc", m.acc).put("me", m.me).put("ts", m.ts))
         web?.evaluateJavascript("setMembers(${arr});", null)
-        // list under the map
         val list = listView ?: return
         list.removeAllViews()
-        if (members.isEmpty()) { list.addView(tv("Abhi koi device nahi. Doosre phone par bhi yahi email+password daalein aur Sharing on karein.", 13f, Color.LTGRAY)); return }
+        if (members.isEmpty()) { list.addView(tv("Abhi koi device nahi. Doosre phone par bhi yahi family group name+password daalein aur Sharing on karein.", 13f, Color.LTGRAY)); return }
         for (m in members) {
             list.addView(tv("${if (m.me) "📱 " else "👤 "}${m.name}  ·  ${ago(m.ts)}", 15f).apply {
                 setPadding(dp(8), dp(8), dp(8), dp(8)); setOnClickListener { web?.evaluateJavascript("focusOn('${m.id}');", null) }
@@ -147,13 +282,35 @@ class FindActivity : Activity() {
     // =============================================================== helpers
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun toast(s: String) = android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_SHORT).show()
+    private fun dlg() = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+    private fun showBusy(msg: String) { hideBusy(); busy = dlg().setMessage(msg).setCancelable(false).show() }
+    private fun hideBusy() { try { busy?.dismiss() } catch (e: Exception) {}; busy = null }
     private fun tv(s: String, size: Float, color: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
         text = s; textSize = size; setTextColor(color); if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
     }
     private fun bigBtn(label: String, color: String, onClick: (View) -> Unit) = Button(this).apply {
         text = label; textSize = 17f; setTextColor(Color.WHITE); isAllCaps = false
-        background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(Color.parseColor(color)) }
+        background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(Color.parseColor(color)) }
         setPadding(dp(18), dp(14), dp(18), dp(14)); setOnClickListener(onClick)
+    }
+    private fun pill(label: String, onClick: (View) -> Unit) = Button(this).apply {
+        text = label; textSize = 14f; setTextColor(Color.WHITE); isAllCaps = false
+        background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Color.parseColor("#334155")) }
+        setPadding(dp(14), dp(8), dp(14), dp(8)); setOnClickListener(onClick)
+    }
+    private fun field(hint: String, password: Boolean) = EditText(this).apply {
+        this.hint = hint; setHintTextColor(Color.GRAY); setTextColor(Color.WHITE)
+        inputType = if (password) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT
+    }
+    private fun tvHint(s: String) = tv(s, 12f, Color.GRAY).apply { setPadding(0, 0, 0, dp(6)) }
+    private fun formDialog(title: String, views: List<View>, onOk: () -> Unit) {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
+        views.forEach { box.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) }) }
+        dlg().setTitle(title).setView(box).setPositiveButton("OK") { _, _ -> onOk() }.setNegativeButton("Cancel", null).show()
+    }
+    private fun ask(title: String, password: Boolean, hint: String, onOk: (String) -> Unit) {
+        val input = field(hint, password)
+        dlg().setTitle(title).setView(input).setPositiveButton("OK") { _, _ -> onOk(input.text.toString()) }.setNegativeButton("Cancel", null).show()
     }
 
     companion object {
