@@ -462,15 +462,18 @@ class CallActivity : Activity(), CallUi {
         val thread = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(10), dp(10), dp(10)) }
         val notes = vm.listFor(c.handle)
         if (notes.length() == 0)
-            thread.addView(tv("Abhi is contact se koi voice message nahi. Neeche 🎤 se voice message bhejein, ya upar 📞 se call karein.", 13f, waSub()).apply { setPadding(dp(6), dp(10), dp(6), dp(10)) })
+            thread.addView(tv("Abhi is contact se koi message nahi. Neeche likh kar ➤ se message bhejein, 🎤 se voice message, ya upar 📞 se call karein.", 13f, waSub()).apply { setPadding(dp(6), dp(10), dp(6), dp(10)) })
         for (i in 0 until notes.length()) {
             val n = notes.getJSONObject(i)
             val id = n.optString("id"); val out = n.optString("dir") == "out"; val played = n.optBoolean("played")
-            val bubble = tv("${if (out) "🎤 Aap" else if (played) "🎧" else "🔵"}  Voice message  ·  ${timeShort(n.optLong("ts"))}", 14f, Color.parseColor("#E9EDEF")).apply {
-                setPadding(dp(12), dp(10), dp(12), dp(10))
+            val isText = n.optString("kind") == "text"
+            val label = if (isText) n.optString("text")
+                        else "${if (out) "🎤 Aap" else if (played) "🎧" else "🔵"}  Voice message"
+            val bubble = tv("$label\n${timeShort(n.optLong("ts"))}", if (isText) 15f else 14f, Color.parseColor("#E9EDEF")).apply {
+                setPadding(dp(12), dp(8), dp(12), dp(8))
                 background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.parseColor(if (out) "#005C4B" else "#1F2C34")) }
-                setOnClickListener { vm.play(id) { main.post { toast("Khatam") } }; toast("Chal raha hai…") }
-                setOnLongClickListener { vm.delete(id); contactThread(c); true }
+                if (!isText) setOnClickListener { vm.play(id) { main.post { toast("Khatam") } }; toast("Chal raha hai…") }
+                setOnLongClickListener { vm.delete(id); contactThread(c, refresh = false); true }
             }
             thread.addView(LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = if (out) Gravity.END else Gravity.START
@@ -479,15 +482,32 @@ class CallActivity : Activity(), CallUi {
             })
         }
         col.addView(ScrollView(this).apply { addView(thread) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        // bottom action bar
+        // bottom input bar: type a message (➤) + send a voice message (🎤) — WhatsApp-style
+        val input = EditText(this).apply {
+            hint = "Message likhein…"; setHintTextColor(waSub()); setTextColor(Color.parseColor("#E9EDEF"))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            maxLines = 4
+            background = GradientDrawable().apply { cornerRadius = dp(22).toFloat(); setColor(Color.parseColor("#1F2C34")) }
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+        }
         col.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#111B21")); setPadding(dp(12), dp(10), dp(12), dp(10))
-            addView(tv("Voice message bhejein", 15f), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            setBackgroundColor(Color.parseColor("#111B21")); setPadding(dp(8), dp(8), dp(8), dp(8))
+            addView(input, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             addView(TextView(this@CallActivity).apply {
-                text = "🎤"; textSize = 22f; gravity = Gravity.CENTER
+                text = "➤"; textSize = 20f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(waGreen()) }
-                layoutParams = LinearLayout.LayoutParams(dp(50), dp(50))
+                layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) }
+                setOnClickListener {
+                    val t = input.text.toString().trim()
+                    if (t.isEmpty()) { recordAndSend(listOf(c)); return@setOnClickListener }
+                    input.setText(""); sendText(c, t)
+                }
+            })
+            addView(TextView(this@CallActivity).apply {
+                text = "🎤"; textSize = 20f; gravity = Gravity.CENTER
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.parseColor("#1F2C34")) }
+                layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) }
                 setOnClickListener { recordAndSend(listOf(c)) }
             })
         })
@@ -578,6 +598,27 @@ class CallActivity : Activity(), CallUi {
         }
     }
 
+    /** Send a typed message to one contact (E2E, offline-safe via the same mailbox as voice notes). */
+    private fun sendText(c: Contact, text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        net.execute {
+            val pub = acct.lookup(c.handle)?.pub?.ifBlank { c.pub } ?: c.pub
+            if (pub.length != 130) { main.post { toast("${c.name.ifBlank { c.handle }} abhi tak online nahi hua (uski key nahi mili) — thodi der baad try karein") }; return@execute }
+            // envelope: "SKM1" + type(1=text) + UTF-8 text
+            val body = "SKM1".toByteArray(Charsets.US_ASCII) + byteArrayOf(1) + t.toByteArray(Charsets.UTF_8)
+            val sealed = client.sealTo(pub, body)
+            if (sealed == null) { main.post { toast("Bhej nahi saka") }; return@execute }
+            val b64 = android.util.Base64.encodeToString(sealed, android.util.Base64.NO_WRAP)
+            if (b64.length > 200000) { main.post { toast("Message bohot bara") }; return@execute }
+            val r = acct.deposit(c.handle, b64)
+            main.post {
+                if (r.ok) { vm.saveOutgoingText(c.handle, t); contactThread(c, refresh = false) }
+                else toast(if (r.reason == "inactive") "Yeh account block hai" else "Bhej nahi saka")
+            }
+        }
+    }
+
     private fun voiceInbox() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
         root.addView(tv("🎤 Voice messages", 22f, bold = true))
@@ -607,7 +648,14 @@ class CallActivity : Activity(), CallUi {
                 try {
                     val data = android.util.Base64.decode(m.optString("blob"), android.util.Base64.NO_WRAP)
                     val plain = client.openFrom(data)
-                    if (plain != null) { vm.saveIncoming(m.optString("from", "?"), plain); got++ }
+                    if (plain != null) {
+                        val from = m.optString("from", "?")
+                        // typed messages carry a "SKM1"+type envelope; raw audio (no envelope) = voice note
+                        if (plain.size >= 5 && plain[0]==0x53.toByte() && plain[1]==0x4B.toByte() && plain[2]==0x4D.toByte() && plain[3]==0x31.toByte() && plain[4]==1.toByte())
+                            vm.saveIncomingText(from, String(plain, 5, plain.size - 5, Charsets.UTF_8))
+                        else vm.saveIncoming(from, plain)
+                        got++
+                    }
                 } catch (e: Exception) {}
             }
             main.post { if (got > 0) toast("$got nayi voice message aayi"); onDone?.invoke() }

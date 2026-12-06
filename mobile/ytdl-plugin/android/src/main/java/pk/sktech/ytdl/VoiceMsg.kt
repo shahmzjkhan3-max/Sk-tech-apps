@@ -78,19 +78,35 @@ class VoiceMsg(private val ctx: Context) {
         val id = "in_" + System.currentTimeMillis() + "_" + (Math.random() * 1e6).toInt()
         File(dir, "$id.m4a").writeBytes(bytes)
         val arr = list()
-        arr.put(JSONObject().put("id", id).put("from", from).put("ts", System.currentTimeMillis()).put("played", false))
+        arr.put(JSONObject().put("id", id).put("from", from).put("kind", "voice").put("ts", System.currentTimeMillis()).put("played", false))
         save(arr)
         return id
     }
 
-    /** Save a copy of a note I sent, so it shows (on the right) in that contact's thread. */
+    /** Save a copy of a voice note I sent, so it shows (on the right) in that contact's thread. */
     fun saveOutgoing(to: String, bytes: ByteArray): String {
         val id = "out_" + System.currentTimeMillis() + "_" + (Math.random() * 1e6).toInt()
         File(dir, "$id.m4a").writeBytes(bytes)
         val arr = list()
-        arr.put(JSONObject().put("id", id).put("from", to).put("to", to).put("dir", "out").put("ts", System.currentTimeMillis()).put("played", true))
+        arr.put(JSONObject().put("id", id).put("from", to).put("to", to).put("dir", "out").put("kind", "voice").put("ts", System.currentTimeMillis()).put("played", true))
         save(arr)
         return id
+    }
+
+    // ---------------------------------------------------------------- text messages (WhatsApp-style)
+    /** Save an incoming typed message from a contact. */
+    fun saveIncomingText(from: String, text: String): String {
+        val id = "tin_" + System.currentTimeMillis() + "_" + (Math.random() * 1e6).toInt()
+        val arr = list()
+        arr.put(JSONObject().put("id", id).put("from", from).put("kind", "text").put("text", text).put("ts", System.currentTimeMillis()).put("played", false))
+        save(arr); return id
+    }
+    /** Save a copy of a typed message I sent (shows on the right in the thread). */
+    fun saveOutgoingText(to: String, text: String): String {
+        val id = "tout_" + System.currentTimeMillis() + "_" + (Math.random() * 1e6).toInt()
+        val arr = list()
+        arr.put(JSONObject().put("id", id).put("from", to).put("to", to).put("dir", "out").put("kind", "text").put("text", text).put("ts", System.currentTimeMillis()).put("played", true))
+        save(arr); return id
     }
 
     fun list(): JSONArray = try { JSONArray(prefs.getString("list", "[]")) } catch (e: Exception) { JSONArray() }
