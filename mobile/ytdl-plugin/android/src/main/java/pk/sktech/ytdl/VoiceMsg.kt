@@ -109,6 +109,24 @@ class VoiceMsg(private val ctx: Context) {
         save(arr); return id
     }
 
+    // ---------------------------------------------------------------- call log (WhatsApp-style)
+    /**
+     * Record a finished call in the contact's thread. out = we placed it; video = it was a video call;
+     * missed = an incoming call we never answered; durSec = talk time (0 if it never connected).
+     * A missed incoming call is left unplayed so it shows as unread (and bumps the badge).
+     */
+    fun saveCall(handle: String, out: Boolean, video: Boolean, missed: Boolean, durSec: Int): String {
+        val id = "call_" + System.currentTimeMillis() + "_" + (Math.random() * 1e6).toInt()
+        val o = JSONObject()
+            .put("id", id).put("from", handle).put("kind", "call")
+            .put("call", if (video) "video" else "voice")
+            .put("missed", missed).put("dur", durSec)
+            .put("ts", System.currentTimeMillis())
+            .put("played", !(missed && !out))
+        if (out) o.put("to", handle).put("dir", "out")
+        val arr = list(); arr.put(o); save(arr); return id
+    }
+
     fun list(): JSONArray = try { JSONArray(prefs.getString("list", "[]")) } catch (e: Exception) { JSONArray() }
     fun unplayedCount(): Int { val a = list(); var n = 0; for (i in 0 until a.length()) if (!a.getJSONObject(i).optBoolean("played") && a.getJSONObject(i).optString("dir") != "out") n++; return n }
     /** Notes exchanged with one contact (incoming from them + outgoing to them), oldest first. */

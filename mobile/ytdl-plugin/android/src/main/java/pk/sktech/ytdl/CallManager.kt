@@ -78,9 +78,12 @@ class CallManager private constructor() {
     val isIncoming get() = session?.incoming == true
 
     // ---------- incoming (callee side, called from RemoteHost.serve — blocks until the call ends) ----------
-    fun onIncoming(ctx: Context, ch: RemoteHost.HostChannel, peerName: String) {
+    fun onIncoming(ctx: Context, ch: RemoteHost.HostChannel, peerName: String, peerPubHex: String = "") {
         if (session != null) { try { ch.sendJson(JSONObject().put("t", "busy")); ch.close() } catch (e: Exception) {} ; return }
-        val s = CallSession(ctx.applicationContext, wireOf(ch), peerName, incoming = true, mgr = this)
+        // file the call log against the caller's SK ID: resolve it from their (pinned) public key so it
+        // lands in the right contact thread even though the on-wire name is just a display name.
+        val handle = resolveHandle(ctx, peerPubHex, peerName)
+        val s = CallSession(ctx.applicationContext, wireOf(ch), peerName, incoming = true, mgr = this, peerHandle = handle)
         session = s
         CallService.start(ctx, "Incoming call from $peerName")
         Ringer.incoming(ctx.applicationContext)          // loud ring + vibrate (works with app closed)
@@ -88,6 +91,7 @@ class CallManager private constructor() {
         post { ui?.onRinging(peerName, true) }
         wake(ctx, peerName)
         s.run()   // blocks on this thread until the call ends
+        logCall(ctx, s)
         session = null
         Ringer.stop()
         CallService.cancelIncoming(ctx)
@@ -96,20 +100,54 @@ class CallManager private constructor() {
     }
 
     // ---------- outgoing (caller side, runs on its own thread) ----------
-    fun startOutgoing(ctx: Context, wire: CallWire, peerName: String) {
+    fun startOutgoing(ctx: Context, wire: CallWire, peerName: String, peerHandle: String = peerName) {
         if (session != null) { try { wire.close() } catch (e: Exception) {} ; return }
-        val s = CallSession(ctx.applicationContext, wire, peerName, incoming = false, mgr = this)
+        val s = CallSession(ctx.applicationContext, wire, peerName, incoming = false, mgr = this, peerHandle = peerHandle)
         session = s
         CallService.start(ctx, "Calling $peerName…")
         Ringer.ringback(ctx.applicationContext)          // caller hears the ringback until the far phone answers
         post { ui?.onRinging(peerName, false) }
         Thread {
             s.run()
+            logCall(ctx, s)
             session = null
             Ringer.stop()
             CallService.stop(ctx)
             post { ui?.onEnded(null) }
         }.apply { isDaemon = true; start() }
+    }
+
+    /** Write a finished call into the contact's chat thread (WhatsApp-style), unless it became a conference. */
+    private fun logCall(ctx: Context, s: CallSession) {
+        if (s.wentToConference) return
+        val handle = s.peerHandle.ifBlank { s.peer }
+        if (handle.isBlank()) return
+        val missed = s.incoming && !s.answered     // an incoming call we never picked up
+        try {
+            VoiceMsg(ctx.applicationContext).saveCall(
+                handle = handle,
+                out = !s.incoming,
+                video = s.videoEver,
+                missed = missed,
+                durSec = s.durationSec,
+            )
+        } catch (e: Exception) {}
+        if (missed) try { CallService.postMissed(ctx.applicationContext, s.peer.ifBlank { handle }, s.videoEver) } catch (e: Exception) {}
+    }
+
+    /** Find the contact SK ID (handle) for a caller's public key; fall back to the on-wire name. */
+    private fun resolveHandle(ctx: Context, pubHex: String, fallbackName: String): String {
+        if (pubHex.isNotBlank()) {
+            try {
+                val arr = org.json.JSONArray(
+                    ctx.getSharedPreferences("sk_call_contacts", Context.MODE_PRIVATE).getString("list", "[]"))
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    if (o.optString("pub").equals(pubHex, ignoreCase = true)) return o.optString("handle")
+                }
+            } catch (e: Exception) {}
+        }
+        return fallbackName
     }
 
     // ---------- conference (turn a 1:1 call into a group with more contacts) ----------
@@ -250,9 +288,16 @@ class CallSession(
     val peer: String,
     val incoming: Boolean,
     private val mgr: CallManager,
+    val peerHandle: String = peer,          // SK ID used to file the call-log entry in the right thread
 ) {
     @Volatile private var alive = true
     @Volatile private var accepted = false
+    // --- call-log bookkeeping (written to the contact thread when the call ends) ---
+    @Volatile var videoEver = false; private set         // was video ever on during this call?
+    @Volatile private var connectedMs = 0L               // when the call actually connected (0 = never)
+    @Volatile var wentToConference = false; private set  // true = didn't really "end", became a conference
+    val answered get() = accepted
+    val durationSec get() = if (connectedMs == 0L) 0 else ((System.currentTimeMillis() - connectedMs) / 1000).toInt()
     @Volatile private var micMuted = false
     @Volatile var videoOn = false; private set
     // a pending conference invite (set when the far side rings us into a group); joined on Accept
@@ -372,6 +417,7 @@ class CallSession(
 
     /** Leave this 1:1 call and join the conference group; the UI then opens the conference screen. */
     fun goConference(name: String, pass: String) {
+        wentToConference = true                      // this isn't a real "end" — don't log it as a call
         val wasVideo = videoOn                       // remember so the camera keeps running into the group
         val dn = SkAccount(ctx).let { it.displayName().ifBlank { it.handle() } }.ifBlank { "Member" }
         val app = ctx.applicationContext
@@ -385,6 +431,7 @@ class CallSession(
     private fun startMedia() {
         if (accepted) return
         accepted = true
+        connectedMs = System.currentTimeMillis()   // call-log: talk time starts now
         Ringer.stop()                        // call connected: stop the ring / ringback
         CallService.cancelIncoming(ctx)      // clear the incoming-call notification
         mgr.beginAudio(ctx)                  // call-scoped audio routing (restored on hang up)
@@ -405,6 +452,7 @@ class CallSession(
     fun startVideo(ctx: Context, front: Boolean) {
         if (!accepted || videoOn) return
         videoOn = true
+        videoEver = true                     // call-log: remember this was a video call
         mgr.setSpeaker(ctx, true)            // video call: aawaz loudspeaker/handsfree se
         camera = CameraCapture(ctx, front, Q_START) { jpeg -> latestVideo = jpeg; mgr.uiLocalVideo(jpeg) }.also { it.start() }
         sendMedia()

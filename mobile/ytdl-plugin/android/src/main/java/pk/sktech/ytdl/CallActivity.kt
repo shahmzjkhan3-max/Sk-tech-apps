@@ -630,13 +630,33 @@ class CallActivity : Activity(), CallUi {
         for (i in 0 until notes.length()) {
             val n = notes.getJSONObject(i)
             val id = n.optString("id"); val out = n.optString("dir") == "out"; val played = n.optBoolean("played")
-            val isText = n.optString("kind") == "text"
-            val label = if (isText) n.optString("text")
-                        else "${if (out) "🎤 Aap" else if (played) "🎧" else "🔵"}  Voice message"
-            val bubble = tv("$label\n${timeShort(n.optLong("ts"))}", if (isText) 15f else 14f, Color.parseColor("#E9EDEF")).apply {
+            val kind = n.optString("kind")
+            val isText = kind == "text"; val isCall = kind == "call"
+            // a call-log row (WhatsApp-style): missed in red; tap to call that contact back the same way
+            val missed = isCall && n.optBoolean("missed")
+            val video = isCall && n.optString("call") == "video"
+            val label = when {
+                isCall -> {
+                    val icon = if (video) "📹" else "📞"
+                    val arrow = if (out) "↗" else if (missed) "↙" else "↙"
+                    val head = if (missed) (if (video) "Missed video call" else "Missed voice call")
+                               else if (out) (if (video) "Video call" else "Voice call")
+                               else (if (video) "Incoming video call" else "Incoming voice call")
+                    val dur = n.optInt("dur")
+                    val tail = if (dur > 0) "  ·  ${dur / 60}:${"%02d".format(dur % 60)}" else ""
+                    "$icon $arrow  $head$tail"
+                }
+                isText -> n.optString("text")
+                else   -> "${if (out) "🎤 Aap" else if (played) "🎧" else "🔵"}  Voice message"
+            }
+            val txtColor = if (missed) Color.parseColor("#F15C6D") else Color.parseColor("#E9EDEF")
+            val bubble = tv("$label\n${timeShort(n.optLong("ts"))}", if (isText) 15f else 14f, txtColor).apply {
                 setPadding(dp(12), dp(8), dp(12), dp(8))
                 background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.parseColor(if (out) "#005C4B" else "#1F2C34")) }
-                if (!isText) setOnClickListener { vm.play(id) { main.post { toast("Khatam") } }; toast("Chal raha hai…") }
+                when {
+                    isCall -> setOnClickListener { pendingVideo = video; startCall(c) }   // tap a call row → call back
+                    !isText -> setOnClickListener { vm.play(id) { main.post { toast("Khatam") } }; toast("Chal raha hai…") }
+                }
                 setOnLongClickListener { vm.delete(id); contactThread(c, refresh = false); true }
             }
             thread.addView(LinearLayout(this).apply {
@@ -838,7 +858,7 @@ class CallActivity : Activity(), CallUi {
             var last: String? = null
             try {
                 val (conn, _) = client.connectRelay(RemoteClient.callRoomFromHandle(c.handle), null, pub, intent = "call") { }
-                main.post { hideBusy(); mgr.ui = this; mgr.startOutgoing(this, wireOf(conn), c.name.ifBlank { c.handle }); callScreen() }
+                main.post { hideBusy(); mgr.ui = this; mgr.startOutgoing(this, wireOf(conn), c.name.ifBlank { c.handle }, c.handle); callScreen() }
                 return@execute
             } catch (e: RemoteClient.RemoteError) {
                 // "offline" = peer not present in the call room → give a CALL-appropriate message, not the desktop one
@@ -1028,7 +1048,7 @@ class CallActivity : Activity(), CallUi {
     } }
     // Call ended/disconnected: DON'T close the app — go back to the contacts list so it stays open.
     // But if the 1:1 just turned into a conference (we joined the group), stay on the conference screen.
-    override fun onEnded(reason: String?) { main.post { if (gc.inGroup) return@post; reason?.let { toast(it) }; if (isFinishing) return@post; try { listScreen() } catch (e: Exception) {} } }
+    override fun onEnded(reason: String?) { main.post { if (gc.inGroup) return@post; reason?.let { toast(it) }; if (isFinishing) return@post; try { val tc = threadContact; if (tc != null) contactThread(tc) else listScreen() } catch (e: Exception) {} } }
     override fun onConference() { main.post { conferenceScreen() } }
     override fun onConferenceInvite(from: String) { main.post { statusView?.text = "Conference invite — $from" } }
     override fun onChat(text: String) { main.post { addChat("${mgr.peerName}: $text") } }

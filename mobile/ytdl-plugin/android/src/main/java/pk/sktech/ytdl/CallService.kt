@@ -215,6 +215,21 @@ class CallService : Service() {
             try { nm.notify(BLOCKED_ID, b.build()) } catch (e: Exception) {}
         }
 
+        private const val MISSED_ID = 4133
+        /** WhatsApp-style "Missed call" notice (shown even with the app closed); tapping opens SK Call. */
+        fun postMissed(ctx: Context, who: String, video: Boolean) {
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null)
+                nm.createNotificationChannel(NotificationChannel(CHANNEL, "SK Call", NotificationManager.IMPORTANCE_LOW))
+            val open = PendingIntent.getActivity(ctx, 5, Intent(ctx, CallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(ctx, CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(ctx)
+            b.setContentTitle(if (video) "Missed video call" else "Missed call")
+                .setContentText(who)
+                .setSmallIcon(android.R.drawable.sym_call_missed).setAutoCancel(true).setContentIntent(open)
+            try { nm.notify(MISSED_ID, b.build()) } catch (e: Exception) {}
+        }
+
         private fun prefs(ctx: Context) = ctx.getSharedPreferences("sk_remote_host", Context.MODE_PRIVATE)
 
         /** Guarantee call_room = callRoomFromHandle(myHandle) and a stable call_key exist, so this phone

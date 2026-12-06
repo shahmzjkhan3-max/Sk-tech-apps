@@ -235,7 +235,7 @@ class RemoteHost(
 
             if (hello.optString("intent") == "call") {
                 // A voice/video call, not screen control — hand the encrypted channel to the call layer.
-                CallManager.get(ctx).onIncoming(ctx, ch, vName)
+                CallManager.get(ctx).onIncoming(ctx, ch, vName, hex(vStatic))
                 return
             }
 
