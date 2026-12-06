@@ -786,32 +786,33 @@ class CallActivity : Activity(), CallUi {
             if (t.isNotEmpty()) { mgr.sendChat(t); addChat("Main: $t"); input.setText("") }
         })
 
-        // controls (horizontally scrollable so all buttons fit on any screen)
+        // Controls: ICON-ONLY buttons sharing the width equally, so all five fit on one screen with no
+        // side-scrolling (including the red hang-up). Mute / Speaker / Video icons flip with their state.
         val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(4)) }
         var muted = false; var speaker = mgr.videoOn   // video call starts on loudspeaker
-        val muteBtn = chip("🎤 Mute") { }
-        muteBtn.setOnClickListener { muted = !muted; mgr.setMicMuted(muted); (muteBtn as Button).text = if (muted) "🔇 Unmute" else "🎤 Mute" }
-        val spkBtn = chip(if (speaker) "🔊 Speaker: On" else "🔈 Speaker") { }
-        spkBtn.setOnClickListener { speaker = !speaker; mgr.setSpeaker(this, speaker); (spkBtn as Button).text = if (speaker) "🔊 Speaker: On" else "🔈 Speaker" }
-        val vidBtn = chip(if (mgr.videoOn) "🎥 Video: On" else "🎥 Video") { }
-        videoBtn = vidBtn as Button
+        fun lp() = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(4); marginEnd = dp(4) }
+        val muteBtn = iconBtn(if (muted) "🔇" else "🎤") { }
+        muteBtn.setOnClickListener { muted = !muted; mgr.setMicMuted(muted); muteBtn.text = if (muted) "🔇" else "🎤" }
+        val spkBtn = iconBtn(if (speaker) "🔊" else "🔈") { }
+        spkBtn.setOnClickListener { speaker = !speaker; mgr.setSpeaker(this, speaker); spkBtn.text = if (speaker) "🔊" else "🔈" }
+        val vidBtn = iconBtn(if (mgr.videoOn) "🎥" else "📷") { }
+        videoBtn = vidBtn
         vidBtn.setOnClickListener {
-            if (mgr.videoOn) { mgr.stopVideo(); localVideo?.visibility = View.GONE; (vidBtn as Button).text = "🎥 Video" }
+            if (mgr.videoOn) { mgr.stopVideo(); localVideo?.visibility = View.GONE; vidBtn.text = "📷" }
             else if (ensureCamPermission()) {
-                mgr.startVideo(this, front = true); (vidBtn as Button).text = "🎥 Video: On"
-                speaker = true; (spkBtn as Button).text = "🔊 Speaker: On"   // video → loudspeaker
+                mgr.startVideo(this, front = true); vidBtn.text = "🎥"
+                speaker = true; spkBtn.text = "🔊"   // video → loudspeaker
             }
         }
-        val swBtn = chip("🔄 Flip") { mgr.switchCamera() }
-        controls.addView(muteBtn); controls.addView(spkBtn); controls.addView(vidBtn); controls.addView(swBtn)
-        controls.addView(bigBtn("☎ Hang up", "#dc2626") { mgr.hangup(null) },
-            LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(10) })
-        val controlsScroll = HorizontalScrollView(this).apply { addView(controls); isHorizontalScrollBarEnabled = false }
+        val swBtn = iconBtn("🔄") { mgr.switchCamera() }
+        val hangBtn = iconBtn("📞", "#dc2626") { mgr.hangup(null) }   // red = hang up
+        controls.addView(muteBtn, lp()); controls.addView(spkBtn, lp()); controls.addView(vidBtn, lp())
+        controls.addView(swBtn, lp()); controls.addView(hangBtn, lp())
 
         // Layout order: video on top, call controls under it, the chat fills the middle, and the message
         // box sits at the very BOTTOM — so with adjustResize the Send button always rides just above the
         // keyboard instead of hiding behind it.
-        root.addView(controlsScroll)
+        root.addView(controls)
         root.addView(chatScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         root.addView(emojiScroll)
         root.addView(inputRow)
@@ -1038,6 +1039,13 @@ class CallActivity : Activity(), CallUi {
         text = label; textSize = 17f; setTextColor(Color.WHITE); isAllCaps = false
         background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(Color.parseColor(color)) }
         setPadding(dp(18), dp(14), dp(18), dp(14)); setOnClickListener(onClick)
+    }
+
+    /** Compact ICON-ONLY call button (no words), so every control fits on one screen without scrolling. */
+    private fun iconBtn(icon: String, bg: String = "#1F2C34", onClick: (View) -> Unit) = Button(this).apply {
+        text = icon; textSize = 22f; isAllCaps = false; setTextColor(Color.WHITE)
+        background = GradientDrawable().apply { cornerRadius = dp(28).toFloat(); setColor(Color.parseColor(bg)) }
+        setPadding(0, dp(12), 0, dp(12)); minWidth = 0; setOnClickListener(onClick)
     }
 
     private fun card(title: String, sub: String, onClick: () -> Unit) = LinearLayout(this).apply {

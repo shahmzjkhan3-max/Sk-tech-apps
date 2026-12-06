@@ -207,6 +207,11 @@ class CallSession(
     private var recordThread: Thread? = null
     private var playThread: Thread? = null
     private val playQ = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+    // Keep the audio effects alive for the whole call. If these instances are garbage-collected the
+    // hardware echo canceller silently turns off again — that was the echo. Released in close().
+    private var aec: AcousticEchoCanceler? = null
+    private var ns: NoiseSuppressor? = null
+    private var agc: AutomaticGainControl? = null
     private var camera: CameraCapture? = null
     @Volatile private var latestVideo: ByteArray? = null
     private var videoThread: Thread? = null
@@ -379,6 +384,10 @@ class CallSession(
         recordThread = null; playThread = null; videoThread = null; videoOn = false
         try { camera?.stop() } catch (e: Exception) {}
         camera = null
+        try { aec?.release() } catch (e: Exception) {}
+        try { ns?.release() } catch (e: Exception) {}
+        try { agc?.release() } catch (e: Exception) {}
+        aec = null; ns = null; agc = null
         playQ.clear()
         try { mgr.endAudio(ctx) } catch (e: Exception) {}   // restore phone audio to normal
         try { wire.close() } catch (e: Exception) {}
@@ -394,9 +403,10 @@ class CallSession(
                 rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, RATE,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, RATE * 2 / 2))
                 val id = rec.audioSessionId
-                try { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(id)?.enabled = true } catch (e: Exception) {}
-                try { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(id)?.enabled = true } catch (e: Exception) {}
-                try { if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(id)?.enabled = true } catch (e: Exception) {}
+                // create AND keep these (stored in fields) so the echo canceller stays on for the call
+                try { if (AcousticEchoCanceler.isAvailable()) aec = AcousticEchoCanceler.create(id)?.apply { enabled = true } } catch (e: Exception) {}
+                try { if (NoiseSuppressor.isAvailable()) ns = NoiseSuppressor.create(id)?.apply { enabled = true } } catch (e: Exception) {}
+                try { if (AutomaticGainControl.isAvailable()) agc = AutomaticGainControl.create(id)?.apply { enabled = true } } catch (e: Exception) {}
                 rec.startRecording()
                 val buf = ByteArray(640 * 2)  // ~40 ms at 16 kHz mono
                 while (alive && recordThread === Thread.currentThread()) {
@@ -430,7 +440,7 @@ class CallSession(
                 // Adaptive jitter buffer: wait for a small cushion before playing, and re-fill whenever the
                 // network runs dry — this is what turns "ruk-ruk" (stuttering) audio into smooth speech on a
                 // high-latency / lossy link (e.g. an international call), at the cost of a little delay.
-                val PREBUFFER = 3            // ~120 ms cushion before (re)starting playback
+                val PREBUFFER = 2            // ~80 ms cushion before (re)starting playback (low latency → less echo)
                 var filling = true
                 while (alive && playThread === Thread.currentThread()) {
                     if (filling) {
