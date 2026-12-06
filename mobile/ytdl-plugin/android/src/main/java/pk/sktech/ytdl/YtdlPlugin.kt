@@ -107,19 +107,9 @@ class YtdlPlugin : Plugin() {
         call.resolve()
     }
 
-    // ---------- SK Call: voice / video / chat between your phones ----------
-    @PluginMethod
-    fun openCall(call: PluginCall) {
-        activity.startActivity(Intent(context, CallActivity::class.java))
-        call.resolve()
-    }
-
-    // ---------- SK Find Me: encrypted live family location ----------
-    @PluginMethod
-    fun openFind(call: PluginCall) {
-        activity.startActivity(Intent(context, FindActivity::class.java))
-        call.resolve()
-    }
+    // SK Call and SK Find Me are now SEPARATE apps (pk.sktech.call / pk.sktech.find), so the
+    // downloader no longer opens them. Their shared Kotlin still lives here only as the source the
+    // standalone app builds copy from; it is not wired into this app.
 
     // ---------- host: let your OWN other phone see & control THIS phone ----------
     @PluginMethod

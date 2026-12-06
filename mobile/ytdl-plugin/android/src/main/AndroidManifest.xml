@@ -17,16 +17,7 @@
          this one (only while you connect, and only when the phone is unlocked). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- SK Call: end-to-end-encrypted voice/video calls and messages between your own phones -->
-    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
-    <uses-feature android:name="android.hardware.camera" android:required="false" />
-    <!-- SK Find Me: private, end-to-end-encrypted live family location (consensual; only shares while on) -->
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- SK Call and SK Find Me are separate apps now; the downloader no longer needs camera/location. -->
     <!-- to find and start the Orbot (Tor) app -->
     <queries>
         <package android:name="org.torproject.android" />
@@ -92,30 +83,6 @@
             android:name="pk.sktech.ytdl.RemoteHostService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
-        <!-- SK Call: voice/video/chat between your own phones (end-to-end encrypted) -->
-        <activity
-            android:name="pk.sktech.ytdl.CallActivity"
-            android:exported="false"
-            android:launchMode="singleTask"
-            android:showWhenLocked="true"
-            android:turnScreenOn="true"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode"
-            android:windowSoftInputMode="adjustResize"
-            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
-        <service
-            android:name="pk.sktech.ytdl.CallService"
-            android:exported="false"
-            android:foregroundServiceType="microphone|camera" />
-        <!-- SK Find Me: encrypted live family location -->
-        <activity
-            android:name="pk.sktech.ytdl.FindActivity"
-            android:exported="false"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
-            android:windowSoftInputMode="adjustResize"
-            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
-        <service
-            android:name="pk.sktech.ytdl.LocationService"
-            android:exported="false"
-            android:foregroundServiceType="location" />
+        <!-- SK Call and SK Find Me moved to their own apps (pk.sktech.call / pk.sktech.find). -->
     </application>
 </manifest>
