@@ -296,6 +296,7 @@ class RemoteClient(private val ctx: Context) {
         private var nrx = 0L
         var computerName = ""
         var monitors = 1
+        var kind = ""      // "phone" when the host is another phone, else "" (a computer)
 
         @Synchronized
         fun send(type: Int, data: ByteArray) {
@@ -392,6 +393,7 @@ class RemoteClient(private val ctx: Context) {
                         link.timeout = 0
                         conn.computerName = m.optString("name", compName)
                         conn.monitors = m.optInt("monitors", 1)
+                        conn.kind = m.optString("kind", "")
                         val addrs = mutableListOf<String>()
                         if (host != null) addrs.add(host)
                         m.optJSONArray("addrs")?.let { a -> for (i in 0 until a.length()) a.getString(i).let { if (it !in addrs) addrs.add(it) } }
@@ -461,6 +463,7 @@ class RemoteClient(private val ctx: Context) {
         const val T_JSON = 1
         const val T_JPEG = 2
         const val T_AUDIO = 3
+        const val T_FILE = 4
         private const val MAX_FRAME = 8 * 1024 * 1024
         private const val ALIAS = "sk_remote_identity"
         private val MAGIC = "SKR1".toByteArray()

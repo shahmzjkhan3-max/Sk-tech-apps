@@ -69,6 +69,13 @@ class RemoteActivity : Activity() {
     private val sound = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
     @Volatile private var soundOn = false
     private var soundThread: Thread? = null
+    // --- pulling files from a phone host (works even while that phone is locked) ---
+    @Volatile private var onLs: ((JSONObject) -> Unit)? = null
+    private var dlName = ""
+    private var dlSize = 0L
+    private var dlBuf: java.io.ByteArrayOutputStream? = null
+    @Volatile private var onDlProgress: ((Long, Long) -> Unit)? = null
+    @Volatile private var onDlDone: ((String?, ByteArray?, String) -> Unit)? = null  // (error, bytes, name)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -325,7 +332,8 @@ class RemoteActivity : Activity() {
         }
         root.addView(column, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         fun applyPadMode(on: Boolean) { screen.padMode = on; padPanel.visibility = if (on) View.VISIBLE else View.GONE; screen.invalidate() }
-        applyPadMode(prefs.getBoolean("touchpad", false))
+        val phoneHost = c.kind == "phone"
+        applyPadMode(if (phoneHost) false else prefs.getBoolean("touchpad", false))
 
         // invisible text box that receives the phone keyboard
         val kb = EditText(this).apply {
@@ -395,6 +403,12 @@ class RemoteActivity : Activity() {
             (it as Button).text = if (soundOn) "🔊 Sound: On" else "🔈 Sound: Off"
             setSound(soundOn)
         })
+        if (phoneHost) {
+            bar.addView(chip("◀ Back") { key("back") })
+            bar.addView(chip("⬤ Home") { key("home") })
+            bar.addView(chip("▢ Apps") { key("recents") })
+            bar.addView(chip("📁 Files") { filesDialog() })
+        }
         bar.addView(chip("⚙ Quality") { qualityDialog() })
         bar.addView(chip("❓") { gestureHelp() })
         bar.addView(text(info.name, 13f, Color.LTGRAY).apply { setPadding(dp(8), 0, dp(8), 0); maxLines = 1 })
@@ -427,9 +441,30 @@ class RemoteActivity : Activity() {
                             if (sound.size > 12) sound.clear() // fell behind: skip ahead, keep it live
                             sound.offer(p)
                         }
+                    } else if (p[0].toInt() == RemoteClient.T_FILE) {
+                        val b = dlBuf
+                        if (b != null) {
+                            b.write(p, 1, p.size - 1)
+                            val done = b.size().toLong(); val total = dlSize
+                            onDlProgress?.let { cb -> main.post { cb(done, total) } }
+                        }
                     } else if (p[0].toInt() == RemoteClient.T_JSON) {
                         val m = JSONObject(String(p, 1, p.size - 1, Charsets.UTF_8))
-                        if (m.optString("t") == "info") main.post { toast(m.optString("msg")) }
+                        when (m.optString("t")) {
+                            "info" -> main.post { toast(m.optString("msg")) }
+                            "ls" -> onLs?.let { cb -> main.post { cb(m) } }
+                            "file" -> { dlName = m.optString("name"); dlSize = m.optLong("size"); dlBuf = java.io.ByteArrayOutputStream() }
+                            "fileEnd" -> {
+                                val bytes = dlBuf?.toByteArray(); dlBuf = null; val nm = dlName
+                                onDlDone?.let { cb -> main.post { cb(null, bytes, nm) } }
+                            }
+                            "err" -> {
+                                if (dlBuf != null || onDlDone != null) {
+                                    val nm = dlName; dlBuf = null
+                                    onDlDone?.let { cb -> main.post { cb(m.optString("msg", "Error"), null, nm) } }
+                                } else main.post { toast(m.optString("msg")) }
+                            }
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -477,6 +512,7 @@ class RemoteActivity : Activity() {
     private fun disconnect(reason: String?) {
         soundThread = null
         sound.clear()
+        onLs = null; onDlDone = null; onDlProgress = null; dlBuf = null
         val c = conn
         conn = null; viewing = false
         if (c != null) sender.execute { try { c.send(JSONObject().put("t", "bye")) } catch (e: Exception) { }; c.close() }
@@ -492,6 +528,109 @@ class RemoteActivity : Activity() {
             prefs.edit().putInt("quality2", i).apply(); sendView(); d.dismiss()
         }.show()
     }
+
+    // =============================================================== 📁 Files on the phone host
+    private fun fmtSize(n: Long): String = when {
+        n <= 0 -> ""
+        n >= 1L shl 30 -> "%.1f GB".format(n / (1L shl 30).toDouble())
+        n >= 1L shl 20 -> "%.1f MB".format(n / (1L shl 20).toDouble())
+        n >= 1L shl 10 -> "%d KB".format(n / (1L shl 10))
+        else -> "$n B"
+    }
+
+    /** Browse the other phone's storage and pull a file down to this phone — works while it is locked. */
+    private fun filesDialog() {
+        val holder = ScrollView(this)
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), dp(4), dp(4), dp(4)) }
+        holder.addView(listBox)
+        val title = TextView(this).apply { setPadding(dp(16), dp(14), dp(16), dp(8)); textSize = 18f; setTextColor(Color.WHITE); text = "📁 Files on ${computer?.name ?: "that phone"}" }
+        val d = dlg().setCustomTitle(title).setView(holder).setNegativeButton("Close", null).create()
+        d.setOnDismissListener { onLs = null }
+
+        fun render(m: JSONObject) {
+            listBox.removeAllViews()
+            val roots = m.optBoolean("roots", false)
+            val up = m.optString("up", "")
+            val path = m.optString("path", "")
+            if (!roots) {
+                listBox.addView(row("⬆  ..", if (up.isBlank()) "Back to folders" else up) { browseTo(listBox, up) })
+            }
+            m.optString("error").takeIf { it.isNotBlank() }?.let {
+                listBox.addView(text("⚠ $it", 14f, Color.parseColor("#f59e0b")).apply { setPadding(dp(10), dp(8), dp(10), dp(8)) })
+            }
+            val entries = m.optJSONArray("entries") ?: JSONArray()
+            if (entries.length() == 0 && !roots) listBox.addView(text("(empty folder)", 14f, Color.LTGRAY).apply { setPadding(dp(10), dp(10), dp(10), dp(10)) })
+            for (i in 0 until entries.length()) {
+                val e = entries.getJSONObject(i)
+                val name = e.optString("name"); val epath = e.optString("path")
+                val dir = e.optBoolean("dir"); val size = e.optLong("size")
+                if (dir) listBox.addView(row("📁  $name", if (roots) epath else "", { browseTo(listBox, epath) }))
+                else listBox.addView(row("📄  $name", fmtSize(size), { confirmDownload(name, epath, size) }))
+            }
+        }
+        onLs = { m -> render(m) }
+        listBox.addView(text("Loading…", 14f, Color.LTGRAY).apply { setPadding(dp(10), dp(10), dp(10), dp(10)) })
+        send(JSONObject().put("t", "ls").put("path", ""))
+        d.show()
+    }
+
+    private fun browseTo(listBox: LinearLayout, path: String) {
+        listBox.removeAllViews()
+        listBox.addView(text("Loading…", 14f, Color.LTGRAY).apply { setPadding(dp(10), dp(10), dp(10), dp(10)) })
+        send(JSONObject().put("t", "ls").put("path", path))
+    }
+
+    private fun row(title: String, sub: String, onClick: () -> Unit): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; isClickable = true
+        background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(Color.parseColor("#1e293b")) }
+        val lp = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(dp(6), dp(3), dp(6), dp(3)) }
+        layoutParams = lp; setPadding(dp(12), dp(11), dp(12), dp(11))
+        addView(text(title, 15f, Color.WHITE))
+        if (sub.isNotBlank()) addView(text(sub, 12f, Color.LTGRAY))
+        setOnClickListener { onClick() }
+    }
+
+    private fun confirmDownload(name: String, path: String, size: Long) {
+        dlg().setTitle("Download this file?").setMessage("$name\n${fmtSize(size)}\n\nIt will be saved to Download/SK Downloader on this phone.")
+            .setPositiveButton("Download") { _, _ -> startDownload(name, path, size) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun startDownload(name: String, path: String, size: Long) {
+        val prog = TextView(this).apply { setPadding(dp(20), dp(20), dp(20), dp(20)); textSize = 15f; setTextColor(Color.WHITE); text = "Downloading $name…\n0%" }
+        val pd = dlg().setView(prog).setCancelable(false)
+            .setNegativeButton("Cancel") { _, _ -> onDlDone = null; onDlProgress = null; dlBuf = null }.create()
+        onDlProgress = { done, total ->
+            val pct = if (total > 0) (done * 100 / total).toInt() else 0
+            prog.text = "Downloading $name…\n$pct%  (${fmtSize(done)} / ${fmtSize(total)})"
+        }
+        onDlDone = { err, bytes, nm ->
+            onDlDone = null; onDlProgress = null
+            try { pd.dismiss() } catch (e: Exception) {}
+            if (err != null || bytes == null) toast("Could not download: ${err ?: "unknown error"}")
+            else net.execute {
+                val ok = saveDownload(nm.ifBlank { name }, bytes)
+                main.post { toast(if (ok) "✅ Saved to Download/SK Downloader: ${nm.ifBlank { name }}" else "Could not save the file on this phone") }
+            }
+        }
+        pd.show()
+        send(JSONObject().put("t", "get").put("path", path))
+    }
+
+    /** Save pulled bytes into this phone's Download/SK Downloader folder. */
+    private fun saveDownload(name: String, bytes: ByteArray): Boolean = try {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val cv = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/SK Downloader")
+            }
+            val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+            if (uri == null) false else { contentResolver.openOutputStream(uri)?.use { it.write(bytes) }; true }
+        } else {
+            val dir = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "SK Downloader")
+            dir.mkdirs(); java.io.File(dir, name).writeBytes(bytes); true
+        }
+    } catch (e: Exception) { false }
 
     private fun gestureHelp() {
         dlg().setTitle("How to control").setMessage(
