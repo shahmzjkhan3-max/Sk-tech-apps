@@ -27,7 +27,7 @@ import java.io.ByteArrayOutputStream
 class CameraCapture(
     private val ctx: Context,
     @Volatile var front: Boolean,
-    private val quality: Int,
+    @Volatile var quality: Int,   // mutable so the call can adapt it to the network speed
     private val onJpeg: (ByteArray) -> Unit,
 ) {
     private val mgr = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager

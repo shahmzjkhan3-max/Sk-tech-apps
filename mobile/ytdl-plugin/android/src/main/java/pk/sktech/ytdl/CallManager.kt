@@ -171,9 +171,16 @@ class CallSession(
     private var camera: CameraCapture? = null
     @Volatile private var latestVideo: ByteArray? = null
     private var videoThread: Thread? = null
+    // adaptive video: only VIDEO_WINDOW frames may be "in flight" (unacked). The far phone sends a
+    // "vack" per received frame, freeing a slot — so on a slow link frames never pile up (no lag), and
+    // the JPEG quality is nudged down on stalls / up when acks keep coming. Like SK Remote's screen flow.
+    private val videoSlots = java.util.concurrent.Semaphore(VIDEO_WINDOW)
 
     companion object {
         const val RATE = 16000
+        const val VIDEO_WINDOW = 2          // frames allowed in flight before we wait for the far phone's ack
+        const val Q_MIN = 22                // worst JPEG quality on a very slow link (still readable)
+        const val Q_MAX = 70                // best JPEG quality when the link keeps up
         val T_AUDIO = RemoteClient.T_AUDIO
         val T_JPEG = RemoteClient.T_JPEG
         val T_JSON = RemoteClient.T_JSON
@@ -196,7 +203,9 @@ class CallSession(
                     // keep the jitter buffer short: if it backs up (network burst), drop to ~2 frames so
                     // audio stays near real-time instead of drifting seconds behind
                     T_AUDIO -> if (accepted) { while (playQ.size > 6) playQ.poll(); playQ.offer(p.copyOfRange(1, p.size)) }
-                    T_JPEG -> if (accepted) mgr.uiVideo(p.copyOfRange(1, p.size))
+                    // show the frame, then tell the sender we got it ("vack") so it releases a slot and
+                    // sends the next — this is the backpressure that stops frames piling up on a slow link
+                    T_JPEG -> if (accepted) { mgr.uiVideo(p.copyOfRange(1, p.size)); try { wire.sendJson(JSONObject().put("t", "vack")) } catch (e: Exception) {} }
                     T_FILE -> inBuf?.let { if (it.size() + (p.size - 1) <= 64 * 1024 * 1024) it.write(p, 1, p.size - 1) }
                     T_JSON -> handleJson(JSONObject(String(p, 1, p.size - 1, Charsets.UTF_8)))
                 }
@@ -214,6 +223,11 @@ class CallSession(
             "reject" -> { mgr.uiEnded("Call declined"); close() }
             "busy" -> { mgr.uiEnded("The other phone is on another call"); close() }
             "hangup" -> { mgr.uiEnded(m.optString("why").ifBlank { "Call ended" }); close() }
+            "vack" -> {
+                // far phone received a frame: free a slot and nudge quality up a touch (link is keeping up)
+                if (videoSlots.availablePermits() < VIDEO_WINDOW) videoSlots.release()
+                camera?.let { it.quality = (it.quality + 3).coerceAtMost(Q_MAX) }
+            }
             "chat" -> mgr.uiChat(m.optString("text"))
             "media" -> mgr.uiPeerMedia(m.optBoolean("mic", true), m.optBoolean("cam", false))
             "fileStart" -> { inName = m.optString("name", "file"); inSize = m.optLong("size"); inPhoto = m.optBoolean("photo", false); inBuf = java.io.ByteArrayOutputStream() }
@@ -250,14 +264,30 @@ class CallSession(
         if (!accepted || videoOn) return
         videoOn = true
         mgr.setSpeaker(ctx, true)            // video call: aawaz loudspeaker/handsfree se
-        camera = CameraCapture(ctx, front, 45) { jpeg -> latestVideo = jpeg; mgr.uiLocalVideo(jpeg) }.also { it.start() }
+        camera = CameraCapture(ctx, front, Q_MAX) { jpeg -> latestVideo = jpeg; mgr.uiLocalVideo(jpeg) }.also { it.start() }
         sendMedia()
+        videoSlots.drainPermits(); videoSlots.release(VIDEO_WINDOW)   // reset the flow-control window
         val t = Thread {
             var lastSent: ByteArray? = null
             while (alive && videoThread === Thread.currentThread()) {
+                // wait for a free slot (an unacked-frame allowance). On a slow link the far phone's acks
+                // lag, so we block here instead of queueing frames — that is what keeps latency low.
+                val got = try { videoSlots.tryAcquire(900, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (e: Exception) { break }
+                if (!got) {
+                    // link is choking: drop quality a step and free a slot so we never deadlock, then retry
+                    camera?.let { it.quality = (it.quality - 10).coerceAtLeast(Q_MIN) }
+                    if (videoSlots.availablePermits() < VIDEO_WINDOW) videoSlots.release()
+                    continue
+                }
                 val f = latestVideo
-                if (f != null && f !== lastSent) { lastSent = f; try { wire.send(T_JPEG, f) } catch (e: Exception) { break } }
-                try { Thread.sleep(80) } catch (e: Exception) { break }   // ~12 fps cap
+                if (f == null || f === lastSent) {
+                    // nothing new to send yet: return the slot and wait briefly for the next camera frame
+                    videoSlots.release()
+                    try { Thread.sleep(15) } catch (e: Exception) { break }
+                    continue
+                }
+                lastSent = f
+                try { wire.send(T_JPEG, f) } catch (e: Exception) { videoSlots.release(); break }
             }
         }
         videoThread = t; t.isDaemon = true; t.start()
