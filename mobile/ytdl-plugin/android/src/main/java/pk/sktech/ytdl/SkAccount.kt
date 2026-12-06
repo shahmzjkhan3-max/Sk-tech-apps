@@ -5,6 +5,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
@@ -39,7 +40,7 @@ class SkAccount(private val ctx: Context) {
     fun handle(): String = prefs.getString("handle", "") ?: ""
     fun displayName(): String = prefs.getString("name", "") ?: ""
 
-    data class Result(val ok: Boolean, val reason: String = "", val enc: String = "", val pub: String = "", val name: String = "")
+    data class Result(val ok: Boolean, val reason: String = "", val enc: String = "", val pub: String = "", val name: String = "", val active: Boolean = false)
 
     /** Public lookup to add a contact by their SK ID (no password). Returns null if that ID is free. */
     fun lookup(handle: String): Result? {
@@ -60,7 +61,7 @@ class SkAccount(private val ctx: Context) {
         if (!r.optBoolean("ok", false)) return Result(false, r.optString("reason", "bad"))
         saveSession(h, name, ver, wrap)
         writeCall(h, callKey(h, password))
-        return Result(true)
+        return Result(true, active = r.optBoolean("active", false))
     }
 
     /** Log in with an existing SK ID + password (on any phone). Returns decrypted contacts in enc. */
@@ -73,10 +74,35 @@ class SkAccount(private val ctx: Context) {
         val contacts = try { open(wrap, r.optString("enc", "")) } catch (e: Exception) { "" }
         saveSession(h, r.optString("name", ""), ver, wrap)
         writeCall(h, callKey(h, password))
-        return Result(true, enc = contacts, pub = r.optString("pub", ""), name = r.optString("name", ""))
+        return Result(true, enc = contacts, pub = r.optString("pub", ""), name = r.optString("name", ""), active = r.optBoolean("active", false))
     }
 
     fun logout() { clearCall(); prefs.edit().clear().apply() }
+
+    /** Is my account activated by the admin? (polled from the relay; defaults to true on network
+     *  error so a flaky connection doesn't lock a user who is actually active). */
+    fun myActive(): Boolean {
+        val h = handle(); if (h.isEmpty()) return false
+        val r = post(h, JSONObject().put("op", "get")) ?: return true
+        if (!r.optBoolean("taken", false)) return true
+        return r.optBoolean("active", false)
+    }
+
+    // ---------- admin (app owner only) ----------
+    fun adminList(key: String): JSONArray? {
+        val r = adminPost(JSONObject().put("op", "list").put("key", key)) ?: return null
+        if (!r.optBoolean("ok", false)) return null
+        return r.optJSONArray("users") ?: JSONArray()
+    }
+    fun adminSetActive(key: String, handle: String, active: Boolean): Boolean {
+        val r = adminPost(JSONObject().put("op", "setactive").put("key", key).put("handle", handle).put("active", active)) ?: return false
+        return r.optBoolean("ok", false)
+    }
+    private fun adminPost(body: JSONObject): JSONObject? = try {
+        val req = Request.Builder().url("${RemoteClient.RELAY_HTTP}/admin")
+            .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        http.newCall(req).execute().use { resp -> resp.body?.string()?.let { JSONObject(it) } }
+    } catch (e: Exception) { null }
 
     /** Publish this phone's current public key (so contacts can reach/pin you). Call on going online. */
     fun publishPub(myPub: String): Boolean = update(JSONObject().put("pub", myPub))

@@ -108,6 +108,8 @@ class CallActivity : Activity(), CallUi {
 
         val sv = ScrollView(this).apply { addView(root) }
         setContentView(sv)
+        // admin may have blocked this account (or not activated it yet) — check quietly in the background
+        net.execute { if (!acct.myActive()) main.post { lockedScreen("Aapka account abhi active nahi (owner ne pending/block rakha hai). Owner se activate karwayein.") } }
     }
 
     private fun accountGate() {
@@ -121,13 +123,80 @@ class CallActivity : Activity(), CallUi {
 
     private fun profileMenu() {
         dlg().setTitle("SK ID: ${acct.handle()}")
-            .setItems(arrayOf("✏️  Naam badlein", "🚪  Logout")) { _, i ->
+            .setItems(arrayOf("✏️  Naam badlein", "🛠  Admin panel (owner)", "🚪  Logout")) { _, i ->
                 when (i) {
                     0 -> ask("Aapka naam", false, "Jo doosron ko dikhe") { n -> if (n.isNotBlank()) net.execute { acct.setDisplayName(n.trim()); main.post { listScreen() } } }
-                    1 -> dlg().setTitle("Logout?").setMessage("Is phone se logout ho jayenge. Dobara isi SK ID + password se login kar sakte hain.")
+                    1 -> adminPanel()
+                    2 -> dlg().setTitle("Logout?").setMessage("Is phone se logout ho jayenge. Dobara isi SK ID + password se login kar sakte hain.")
                         .setPositiveButton("Logout") { _, _ -> acct.logout(); CallService.goOffline(this); listScreen() }.setNegativeButton("Cancel", null).show()
                 }
             }.setNegativeButton("Cancel", null).show()
+    }
+
+    // ============================================================== admin panel (app owner only)
+    private fun adminPanel() {
+        ask("Admin key", true, "Sirf aap ke paas — pehli baar jo dalen wahi set ho jayegi") { key ->
+            if (key.length < 6) { toast("Admin key kam az kam 6 characters"); return@ask }
+            showBusy("Khol rahe hain…")
+            net.execute {
+                val users = acct.adminList(key)
+                main.post {
+                    hideBusy()
+                    if (users == null) toast("Admin key galat ya relay se raabta nahi")
+                    else adminListScreen(key, users)
+                }
+            }
+        }
+    }
+
+    private fun adminListScreen(key: String, users: JSONArray) {
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
+        root.addView(tv("🛠 Admin — SK Call users", 20f, bold = true))
+        root.addView(tv("Kaun log aapki app use kar rahe hain. Activate/Block aapki permission se.", 12f, Color.LTGRAY).apply { setPadding(0, dp(4), 0, dp(10)) })
+        root.addView(bigBtn("⟳ Refresh", "#334155") { adminPanel() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        if (users.length() == 0) root.addView(tv("Abhi koi user nahi.", 14f, Color.LTGRAY))
+        for (i in 0 until users.length()) {
+            val u = users.getJSONObject(i)
+            val h = u.optString("handle"); val nm = u.optString("name"); val active = u.optBoolean("active")
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.parseColor("#1e293b")) }
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) }
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+            }
+            val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            info.addView(tv("${nm.ifBlank { h }}  ·  ${if (active) "🟢 Active" else "🔴 Blocked"}", 16f))
+            info.addView(tv("SK ID $h", 12f, Color.LTGRAY))
+            row.addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            row.addView(chip(if (active) "Block" else "Activate") {
+                showBusy("…")
+                net.execute {
+                    val ok = acct.adminSetActive(key, h, !active)
+                    main.post { hideBusy(); if (!ok) toast("Nahi ho saka"); else { toast(if (!active) "Activate ho gaya" else "Block ho gaya"); net.execute { val u2 = acct.adminList(key); main.post { if (u2 != null) adminListScreen(key, u2) } } } }
+                }
+            })
+            root.addView(row)
+        }
+        setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    // ============================================================== locked (pending admin approval / blocked)
+    private fun lockedScreen(msg: String) {
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(22), dp(50), dp(22), dp(22)) }
+        root.addView(tv("🔒 SK Call", 24f, bold = true).apply { gravity = Gravity.CENTER })
+        root.addView(tv(msg, 14f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(26)) })
+        root.addView(bigBtn("⟳ Dobara check karein", "#2563eb") { recheckActive() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+        root.addView(bigBtn("🛠 Admin panel (owner)", "#334155") { adminPanel() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+        root.addView(bigBtn("🚪 Logout", "#dc2626") { acct.logout(); CallService.goOffline(this); listScreen() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    private fun recheckActive() {
+        showBusy("Check kar rahe hain…")
+        net.execute {
+            val active = acct.myActive()
+            main.post { hideBusy(); if (active) { toast("Activate ho gaya ✅"); listScreen() } else toast("Abhi bhi admin ki approval ka intezaar") }
+        }
     }
 
     // ============================================================== signup / login
@@ -148,7 +217,7 @@ class CallActivity : Activity(), CallUi {
                 main.post {
                     hideBusy()
                     when {
-                        r.ok -> { toast("Ban gayi! Aapki SK ID: $h"); listScreen() }
+                        r.ok -> lockedScreen("Aapki SK ID ban gayi:\n\n$h\n\nAb owner (admin) ko ise activate karna hoga, phir call/message chalega. Owner ho? Neeche ‘Admin panel’ se activate karein.")
                         r.reason == "taken" -> toast("Yeh SK ID li ja chuki hai — koi doosri ID chunein")
                         r.reason == "net" -> toast("Internet/relay se raabta nahi ho saka")
                         else -> toast("Nahi ban saki (${r.reason})")
@@ -173,7 +242,8 @@ class CallActivity : Activity(), CallUi {
                     when {
                         r.ok -> {
                             if (r.enc.isNotEmpty()) getSharedPreferences("sk_call_contacts", Context.MODE_PRIVATE).edit().putString("list", r.enc).apply()
-                            toast("Login ho gaya"); listScreen()
+                            if (r.active) { toast("Login ho gaya"); listScreen() }
+                            else lockedScreen("Yeh SK ID abhi active nahi (owner ki approval ka intezaar ya block). Owner ho? ‘Admin panel’ se activate karein.")
                         }
                         r.reason == "badpass" -> toast("SK ID ya password galat")
                         r.reason == "notfound" -> toast("Yeh SK ID maujood nahi — pehle banayein")

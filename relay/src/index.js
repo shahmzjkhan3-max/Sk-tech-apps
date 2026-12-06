@@ -25,11 +25,10 @@ export default {
     // (never the password), the owner's public key (public), and an end-to-end-encrypted contacts
     // backup (only the owner's password can open it). This gives every person a unique SK ID and
     // login from any phone, without the relay ever seeing anything private.
-    if (kind === "acct") {
+    if (kind === "acct" || kind === "admin") {
       if (req.method !== "POST") return new Response("POST only", { status: 405 });
-      const h = (id || "").toLowerCase();
-      if (!HANDLE.test(h)) return Response.json({ ok: false, reason: "badhandle" }, { status: 400 });
-      return env.ACCT.get(env.ACCT.idFromName(h)).fetch(req);
+      // One registry object holds every account, so the admin can see and toggle them all.
+      return env.ACCT.get(env.ACCT.idFromName("registry")).fetch(req);
     }
     if (!["h", "p", "a", "s", "g"].includes(kind) || !ID.test(id || "")) return new Response("Not found", { status: 404 });
     if (kind === "a" && !CH.test(ch || "")) return new Response("Not found", { status: 404 });
@@ -143,45 +142,87 @@ export class Room {
   }
 }
 
-// One SK Call account (a person's chosen SK ID). Stores the password *verifier* (we keep only its
-// hash, so a dump of the relay still can't log in), the owner's current public key (public, so a
-// contact can pin it), an optional display name, and an end-to-end-encrypted contacts backup that
-// only the owner's password can open. The relay never sees the password or the plaintext contacts.
+// The SK Call account registry. One object holds every account so the admin (the app owner) can see
+// who is using the app and activate/block anyone. For each account we store only the password
+// *verifier* hash (so a dump of the relay still can't log in or recover the password), the owner's
+// current public key (public, so a contact can pin it), a display name, an `active` flag the admin
+// controls, when it was created, and an end-to-end-encrypted contacts backup that only the owner's
+// password can open. The relay never sees any password or the plaintext contacts.
 export class Acct {
   constructor(ctx) { this.ctx = ctx; }
 
   async fetch(req) {
+    const url = new URL(req.url);
+    const parts = url.pathname.split("/").filter(Boolean);
     let body;
     try { body = await req.json(); } catch (e) { return Response.json({ ok: false, reason: "badjson" }, { status: 400 }); }
     const op = body && typeof body.op === "string" ? body.op : "";
-    const rec = await this.ctx.storage.get("rec"); // { vh, pub, name, enc } or undefined
+    if (parts[0] === "admin") return this.admin(op, body);
+
+    const handle = (parts[1] || "").toLowerCase();
+    if (!HANDLE.test(handle)) return Response.json({ ok: false, reason: "badhandle" }, { status: 400 });
+    const key = "u:" + handle;
+    const rec = await this.ctx.storage.get(key); // { vh, pub, name, enc, active, created } or undefined
     const okV = (v) => VERIFIER.test(v || "");
     const name = (typeof body.name === "string" ? body.name : "").slice(0, 60);
     const pub = typeof body.pub === "string" && /^[0-9a-f]{130}$/.test(body.pub) ? body.pub : "";
     const enc = typeof body.enc === "string" ? body.enc.slice(0, 200000) : "";
 
     // public lookup — add a contact by their SK ID (no password); never returns the encrypted backup
-    if (op === "get") return Response.json({ ok: true, taken: !!rec, pub: rec ? rec.pub : "", name: rec ? rec.name : "" });
+    if (op === "get") return Response.json({ ok: true, taken: !!rec, pub: rec ? rec.pub : "", name: rec ? rec.name : "", active: rec ? !!rec.active : false });
 
     if (op === "claim") {
       if (rec) return Response.json({ ok: false, taken: true });
       if (!okV(body.verifier) || !pub) return Response.json({ ok: false, reason: "bad" }, { status: 400 });
-      await this.ctx.storage.put("rec", { vh: await sha256(body.verifier), pub, name, enc });
-      return Response.json({ ok: true });
+      // new accounts start inactive — the admin must activate them before they can be used
+      await this.ctx.storage.put(key, { vh: await sha256(body.verifier), pub, name, enc, active: false, created: Date.now() });
+      return Response.json({ ok: true, active: false });
     }
 
     if (op === "login") {
       if (!rec) return Response.json({ ok: false, reason: "notfound" });
       if (await sha256(body.verifier || "") !== rec.vh) return Response.json({ ok: false, reason: "badpass" });
-      return Response.json({ ok: true, enc: rec.enc || "", name: rec.name || "", pub: rec.pub || "" });
+      return Response.json({ ok: true, enc: rec.enc || "", name: rec.name || "", pub: rec.pub || "", active: !!rec.active });
     }
 
     // owner-only updates (publish a new public key on going online, rename, back up contacts)
     if (op === "update") {
       if (!rec) return Response.json({ ok: false, reason: "notfound" });
       if (await sha256(body.verifier || "") !== rec.vh) return Response.json({ ok: false, reason: "badpass" });
-      const next = { vh: rec.vh, pub: pub || rec.pub, name: typeof body.name === "string" ? name : rec.name, enc: typeof body.enc === "string" ? enc : rec.enc };
-      await this.ctx.storage.put("rec", next);
+      const next = { vh: rec.vh, pub: pub || rec.pub, name: typeof body.name === "string" ? name : rec.name,
+        enc: typeof body.enc === "string" ? enc : rec.enc, active: rec.active, created: rec.created };
+      await this.ctx.storage.put(key, next);
+      return Response.json({ ok: true, active: !!rec.active });
+    }
+
+    return Response.json({ ok: false, reason: "badop" }, { status: 400 });
+  }
+
+  // ---------- admin (the app owner) ----------
+  // The first key presented becomes the admin key (stored only as a hash). After that, every admin
+  // call must present the same key. The admin can list all accounts and activate/block any of them.
+  async admin(op, body) {
+    const sent = typeof body.key === "string" ? body.key : "";
+    if (sent.length < 6) return Response.json({ ok: false, reason: "badkey" }, { status: 400 });
+    const kh = await sha256("skadmin\n" + sent);
+    const stored = await this.ctx.storage.get("adminkh");
+    if (!stored) await this.ctx.storage.put("adminkh", kh); // trust on first use (owner sets it once)
+    else if (stored !== kh) return Response.json({ ok: false, reason: "badkey" });
+
+    if (op === "list") {
+      const map = await this.ctx.storage.list({ prefix: "u:" });
+      const users = [];
+      for (const [k, v] of map) users.push({ handle: k.slice(2), name: v.name || "", active: !!v.active, created: v.created || 0 });
+      users.sort((a, b) => b.created - a.created);
+      return Response.json({ ok: true, users });
+    }
+
+    if (op === "setactive") {
+      const handle = (typeof body.handle === "string" ? body.handle : "").toLowerCase();
+      const rec = await this.ctx.storage.get("u:" + handle);
+      if (!rec) return Response.json({ ok: false, reason: "notfound" });
+      rec.active = !!body.active;
+      await this.ctx.storage.put("u:" + handle, rec);
       return Response.json({ ok: true });
     }
 
