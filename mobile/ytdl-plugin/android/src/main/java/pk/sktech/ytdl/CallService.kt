@@ -4,9 +4,11 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.Manifest
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -60,14 +62,29 @@ class CallService : Service() {
 
     private fun stopHost() { try { host?.stop() } catch (e: Exception) {} ; host = null }
 
+    private fun has(perm: String) = checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+
     private fun startFg(text: String) {
         val notif = notification(text)
         if (Build.VERSION.SDK_INT >= 29) {
-            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            if (Build.VERSION.SDK_INT >= 30) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-            try { startForeground(NOTIF_ID, notif, type) } catch (e: Exception) { startForeground(NOTIF_ID, notif) }
+            // IMPORTANT (Android 14+): only declare a foreground-service type for a permission we
+            // actually hold. A voice call has no CAMERA permission, and asking for the camera FGS
+            // type without it throws and crashes the app the moment a call starts. So we add the
+            // camera type only when the camera permission is really granted (i.e. during video).
+            var type = 0
+            if (has(Manifest.permission.RECORD_AUDIO)) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (Build.VERSION.SDK_INT >= 30 && has(Manifest.permission.CAMERA)) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            try {
+                if (type != 0) startForeground(NOTIF_ID, notif, type) else startForeground(NOTIF_ID, notif)
+            } catch (e: Exception) {
+                try { startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) }
+                catch (e2: Exception) { try { startForeground(NOTIF_ID, notif) } catch (e3: Exception) {} }
+            }
         } else startForeground(NOTIF_ID, notif)
     }
+
+    /** Re-publish the foreground notification with the camera type once a video call turns the camera on. */
+    fun refreshType() { startFg(if (CallManager.get(this).inCall) "In call" else if (isOnline(this)) "Available for calls" else "Call") }
 
     private fun notification(text: String): Notification {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
