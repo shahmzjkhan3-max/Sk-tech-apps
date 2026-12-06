@@ -58,6 +58,7 @@ interface CallUi {
     fun onChat(text: String)
     fun onPeerMedia(mic: Boolean, cam: Boolean)
     fun onVideoFrame(jpeg: ByteArray)
+    fun onLocalVideoFrame(jpeg: ByteArray)
 }
 
 class CallManager private constructor() {
@@ -103,6 +104,10 @@ class CallManager private constructor() {
     fun hangup(reason: String? = null) = session?.hangup(reason)
     fun sendChat(text: String) = session?.sendChat(text)
     fun setMicMuted(m: Boolean) = session?.setMicMuted(m)
+    fun startVideo(ctx: Context, front: Boolean) = session?.startVideo(ctx, front)
+    fun stopVideo() = session?.stopVideo()
+    fun switchCamera() = session?.switchCamera()
+    val videoOn get() = session?.videoOn == true
     fun setSpeaker(ctx: Context, on: Boolean) {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = on }
@@ -114,6 +119,7 @@ class CallManager private constructor() {
     internal fun uiChat(t: String) = post { ui?.onChat(t) }
     internal fun uiPeerMedia(mic: Boolean, cam: Boolean) = post { ui?.onPeerMedia(mic, cam) }
     internal fun uiVideo(b: ByteArray) = post { ui?.onVideoFrame(b) }
+    internal fun uiLocalVideo(b: ByteArray) = post { ui?.onLocalVideoFrame(b) }
 
     /** Open the call screen so an incoming call rings on top of whatever is showing. */
     private fun wake(ctx: Context, peer: String) {
@@ -144,9 +150,13 @@ class CallSession(
     @Volatile private var alive = true
     @Volatile private var accepted = false
     @Volatile private var micMuted = false
+    @Volatile var videoOn = false; private set
     private var recordThread: Thread? = null
     private var playThread: Thread? = null
     private val playQ = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+    private var camera: CameraCapture? = null
+    @Volatile private var latestVideo: ByteArray? = null
+    private var videoThread: Thread? = null
 
     companion object {
         const val RATE = 16000
@@ -201,13 +211,40 @@ class CallSession(
         mgr.uiConnected()
         startPlayback()
         startCapture()
-        try { wire.sendJson(JSONObject().put("t", "media").put("mic", !micMuted).put("cam", false)) } catch (e: Exception) {}
+        sendMedia()
     }
 
-    fun setMicMuted(m: Boolean) {
-        micMuted = m
-        try { wire.sendJson(JSONObject().put("t", "media").put("mic", !m).put("cam", false)) } catch (e: Exception) {}
+    private fun sendMedia() {
+        try { wire.sendJson(JSONObject().put("t", "media").put("mic", !micMuted).put("cam", videoOn)) } catch (e: Exception) {}
     }
+
+    fun setMicMuted(m: Boolean) { micMuted = m; sendMedia() }
+
+    // ---------- camera → far phone (throttled, degrades on slow links; voice stays clear) ----------
+    fun startVideo(ctx: Context, front: Boolean) {
+        if (!accepted || videoOn) return
+        videoOn = true
+        camera = CameraCapture(ctx, front, 45) { jpeg -> latestVideo = jpeg; mgr.uiLocalVideo(jpeg) }.also { it.start() }
+        sendMedia()
+        val t = Thread {
+            var lastSent: ByteArray? = null
+            while (alive && videoThread === Thread.currentThread()) {
+                val f = latestVideo
+                if (f != null && f !== lastSent) { lastSent = f; try { wire.send(T_JPEG, f) } catch (e: Exception) { break } }
+                try { Thread.sleep(80) } catch (e: Exception) { break }   // ~12 fps cap
+            }
+        }
+        videoThread = t; t.isDaemon = true; t.start()
+    }
+
+    fun stopVideo() {
+        videoOn = false; videoThread = null
+        try { camera?.stop() } catch (e: Exception) {}
+        camera = null; latestVideo = null
+        sendMedia()
+    }
+
+    fun switchCamera() { try { camera?.switch() } catch (e: Exception) {} }
 
     fun sendChat(text: String) {
         try { wire.sendJson(JSONObject().put("t", "chat").put("text", text)) } catch (e: Exception) {}
@@ -221,7 +258,9 @@ class CallSession(
     fun close() {
         if (!alive) return
         alive = false
-        recordThread = null; playThread = null
+        recordThread = null; playThread = null; videoThread = null; videoOn = false
+        try { camera?.stop() } catch (e: Exception) {}
+        camera = null
         playQ.clear()
         try { wire.close() } catch (e: Exception) {}
     }

@@ -5,9 +5,11 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.widget.ImageView
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -41,7 +43,10 @@ class CallActivity : Activity(), CallUi {
 
     private var chatBox: LinearLayout? = null
     private var statusView: TextView? = null
+    private var remoteVideo: ImageView? = null
+    private var localVideo: ImageView? = null
     private var busy: AlertDialog? = null
+    private var pendingVideo = false
     private var startedAt = 0L
     private val timer = object : Runnable {
         override fun run() {
@@ -98,9 +103,9 @@ class CallActivity : Activity(), CallUi {
         dlg().setTitle(c.name)
             .setItems(arrayOf("📞  Voice call", "🎥  Video call", "💬  Message")) { _, i ->
                 when (i) {
-                    0 -> startCall(c)
-                    1 -> toast("Video call agle update mein — abhi voice aur message chalu hai")
-                    2 -> startCall(c)   // chat opens inside the call screen
+                    0 -> { pendingVideo = false; startCall(c) }
+                    1 -> { pendingVideo = true; startCall(c) }
+                    2 -> { pendingVideo = false; startCall(c) }   // chat opens inside the call screen
                 }
             }.setNegativeButton("Cancel", null).show()
     }
@@ -160,6 +165,15 @@ class CallActivity : Activity(), CallUi {
         statusView = tv(if (mgr.isIncoming) "Connecting…" else "Ringing…", 14f, Color.LTGRAY).apply { setPadding(0, dp(4), 0, dp(10)) }
         root.addView(statusView)
 
+        // video area (shown only when a camera is on)
+        val videoWrap = FrameLayout(this)
+        val rv = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setBackgroundColor(Color.BLACK); visibility = View.GONE }
+        val lv = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setBackgroundColor(Color.parseColor("#111827")); visibility = View.GONE }
+        remoteVideo = rv; localVideo = lv
+        videoWrap.addView(rv, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        videoWrap.addView(lv, FrameLayout.LayoutParams(dp(96), dp(128)).apply { gravity = Gravity.BOTTOM or Gravity.END; setMargins(0, 0, dp(10), dp(10)) })
+        root.addView(videoWrap, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1.4f))
+
         // chat
         val chat = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         chatBox = chat
@@ -186,7 +200,13 @@ class CallActivity : Activity(), CallUi {
         muteBtn.setOnClickListener { muted = !muted; mgr.setMicMuted(muted); (muteBtn as Button).text = if (muted) "🔇 Unmute" else "🎤 Mute" }
         val spkBtn = chip("🔈 Speaker") { }
         spkBtn.setOnClickListener { speaker = !speaker; mgr.setSpeaker(this, speaker); (spkBtn as Button).text = if (speaker) "🔊 Speaker: On" else "🔈 Speaker" }
-        controls.addView(muteBtn); controls.addView(spkBtn)
+        val vidBtn = chip("🎥 Video") { }
+        vidBtn.setOnClickListener {
+            if (mgr.videoOn) { mgr.stopVideo(); localVideo?.visibility = View.GONE; (vidBtn as Button).text = "🎥 Video" }
+            else if (ensureCamPermission()) { mgr.startVideo(this, front = true); (vidBtn as Button).text = "🎥 Video: On" }
+        }
+        val swBtn = chip("🔄 Flip") { mgr.switchCamera() }
+        controls.addView(muteBtn); controls.addView(spkBtn); controls.addView(vidBtn); controls.addView(swBtn)
         controls.addView(bigBtn("☎ Hang up", "#dc2626") { mgr.hangup(null); finish() },
             LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(10) })
         root.addView(controls)
@@ -201,17 +221,38 @@ class CallActivity : Activity(), CallUi {
 
     // ============================================================== CallUi
     override fun onRinging(peer: String, incoming: Boolean) { main.post { statusView?.text = if (incoming) "Incoming…" else "Ringing $peer…" } }
-    override fun onConnected() { main.post { startedAt = System.currentTimeMillis(); main.post(timer); toast("Connected") } }
+    override fun onConnected() { main.post {
+        startedAt = System.currentTimeMillis(); main.post(timer); toast("Connected")
+        if (pendingVideo) { pendingVideo = false; if (ensureCamPermission()) mgr.startVideo(this, front = true) }
+    } }
     override fun onEnded(reason: String?) { main.post { reason?.let { toast(it) }; finish() } }
     override fun onChat(text: String) { main.post { addChat("${mgr.peerName}: $text") } }
-    override fun onPeerMedia(mic: Boolean, cam: Boolean) { main.post { if (!mic) statusView?.text = "${mgr.peerName} is muted" } }
-    override fun onVideoFrame(jpeg: ByteArray) { /* video in next update */ }
+    override fun onPeerMedia(mic: Boolean, cam: Boolean) { main.post {
+        statusView?.text = if (!mic) "${mgr.peerName} is muted" else "In call"
+        if (!cam) remoteVideo?.visibility = View.GONE
+    } }
+    override fun onVideoFrame(jpeg: ByteArray) { main.post {
+        val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return@post
+        remoteVideo?.apply { setImageBitmap(b); visibility = View.VISIBLE }
+    } }
+    override fun onLocalVideoFrame(jpeg: ByteArray) { main.post {
+        val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return@post
+        localVideo?.apply { setImageBitmap(b); visibility = View.VISIBLE }
+    } }
 
     // ============================================================== helpers
     private fun ensureMicPermission(): Boolean {
         if (Build.VERSION.SDK_INT < 23) return true
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return true
         requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 91)
+        return false
+    }
+
+    private fun ensureCamPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < 23) return true
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) return true
+        requestPermissions(arrayOf(Manifest.permission.CAMERA), 92)
+        toast("Camera permission dein, phir Video dobara dabayein")
         return false
     }
 
