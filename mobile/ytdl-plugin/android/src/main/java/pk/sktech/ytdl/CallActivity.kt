@@ -766,15 +766,18 @@ class CallActivity : Activity(), CallUi {
 
         // controls
         val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(12), 0, 0) }
-        var muted = false; var speaker = false
+        var muted = false; var speaker = mgr.videoOn   // video call starts on loudspeaker
         val muteBtn = chip("🎤 Mute") { }
         muteBtn.setOnClickListener { muted = !muted; mgr.setMicMuted(muted); (muteBtn as Button).text = if (muted) "🔇 Unmute" else "🎤 Mute" }
-        val spkBtn = chip("🔈 Speaker") { }
+        val spkBtn = chip(if (speaker) "🔊 Speaker: On" else "🔈 Speaker") { }
         spkBtn.setOnClickListener { speaker = !speaker; mgr.setSpeaker(this, speaker); (spkBtn as Button).text = if (speaker) "🔊 Speaker: On" else "🔈 Speaker" }
-        val vidBtn = chip("🎥 Video") { }
+        val vidBtn = chip(if (mgr.videoOn) "🎥 Video: On" else "🎥 Video") { }
         vidBtn.setOnClickListener {
             if (mgr.videoOn) { mgr.stopVideo(); localVideo?.visibility = View.GONE; (vidBtn as Button).text = "🎥 Video" }
-            else if (ensureCamPermission()) { mgr.startVideo(this, front = true); (vidBtn as Button).text = "🎥 Video: On" }
+            else if (ensureCamPermission()) {
+                mgr.startVideo(this, front = true); (vidBtn as Button).text = "🎥 Video: On"
+                speaker = true; (spkBtn as Button).text = "🔊 Speaker: On"   // video → loudspeaker
+            }
         }
         val swBtn = chip("🔄 Flip") { mgr.switchCamera() }
         controls.addView(muteBtn); controls.addView(spkBtn); controls.addView(vidBtn); controls.addView(swBtn)

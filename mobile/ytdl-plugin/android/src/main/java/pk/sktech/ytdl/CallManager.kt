@@ -114,6 +114,17 @@ class CallManager private constructor() {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = on }
     }
+    /** Enter call audio routing (call-scoped only — does NOT change the phone's saved settings). */
+    fun beginAudio(ctx: Context) {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (e: Exception) {}
+    }
+    /** Leave call audio routing and restore the phone to normal when the call ends. */
+    fun endAudio(ctx: Context) {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        try { @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = false } } catch (e: Exception) {}
+        try { am.mode = AudioManager.MODE_NORMAL } catch (e: Exception) {}
+    }
 
     internal fun post(r: () -> Unit) = main.post(r)
     internal fun uiConnected() = post { ui?.onConnected() }
@@ -182,7 +193,9 @@ class CallSession(
             while (alive) {
                 val p = try { wire.recv() } catch (e: Exception) { break }
                 when (p[0].toInt()) {
-                    T_AUDIO -> if (accepted) { if (playQ.size > 20) playQ.clear(); playQ.offer(p.copyOfRange(1, p.size)) }
+                    // keep the jitter buffer short: if it backs up (network burst), drop to ~2 frames so
+                    // audio stays near real-time instead of drifting seconds behind
+                    T_AUDIO -> if (accepted) { while (playQ.size > 6) playQ.poll(); playQ.offer(p.copyOfRange(1, p.size)) }
                     T_JPEG -> if (accepted) mgr.uiVideo(p.copyOfRange(1, p.size))
                     T_FILE -> inBuf?.let { if (it.size() + (p.size - 1) <= 64 * 1024 * 1024) it.write(p, 1, p.size - 1) }
                     T_JSON -> handleJson(JSONObject(String(p, 1, p.size - 1, Charsets.UTF_8)))
@@ -218,7 +231,8 @@ class CallSession(
     private fun startMedia() {
         if (accepted) return
         accepted = true
-        mgr.setSpeaker(ctx, false)
+        mgr.beginAudio(ctx)                  // call-scoped audio routing (restored on hang up)
+        mgr.setSpeaker(ctx, videoOn)         // video call → loudspeaker; voice call → earpiece
         mgr.uiConnected()
         startPlayback()
         startCapture()
@@ -235,6 +249,7 @@ class CallSession(
     fun startVideo(ctx: Context, front: Boolean) {
         if (!accepted || videoOn) return
         videoOn = true
+        mgr.setSpeaker(ctx, true)            // video call: aawaz loudspeaker/handsfree se
         camera = CameraCapture(ctx, front, 45) { jpeg -> latestVideo = jpeg; mgr.uiLocalVideo(jpeg) }.also { it.start() }
         sendMedia()
         val t = Thread {
@@ -288,6 +303,7 @@ class CallSession(
         try { camera?.stop() } catch (e: Exception) {}
         camera = null
         playQ.clear()
+        try { mgr.endAudio(ctx) } catch (e: Exception) {}   // restore phone audio to normal
         try { wire.close() } catch (e: Exception) {}
     }
 
@@ -330,7 +346,8 @@ class CallSession(
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                     .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                    .setBufferSizeInBytes(maxOf(min, RATE)) .setTransferMode(AudioTrack.MODE_STREAM).build()
+                    // small playback buffer = low latency (RATE bytes was ~0.5s of delay)
+                    .setBufferSizeInBytes(maxOf(min, 640 * 2 * 3)).setTransferMode(AudioTrack.MODE_STREAM).build()
                 track.play()
                 while (alive && playThread === Thread.currentThread()) {
                     val p = playQ.poll(400, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
