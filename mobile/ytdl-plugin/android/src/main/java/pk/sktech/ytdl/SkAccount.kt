@@ -182,4 +182,31 @@ class SkAccount(private val ctx: Context) {
             JSONObject(txt)
         }
     } catch (e: Exception) { null }
+
+    companion object {
+        private val USERNAME = Regex("^[a-z0-9_.]{3,24}$")
+        private val PHONEISH = Regex("^[+0-9()\\-\\s]+$")
+        private val PHONE = Regex("^[0-9]{10,15}$")
+
+        /**
+         * Turn whatever the user typed into a canonical SK ID, or null if it is not valid.
+         * A person may pick a username OR a mobile number as their SK ID — both options:
+         *  - a mobile number (with +, spaces, dashes or brackets) becomes its 10–15 bare digits,
+         *  - a username is lower-cased and must be 3–24 of a–z, 0–9, _ or .
+         * Both end up as a plain handle the relay already accepts, so no ID can collide with another.
+         */
+        fun canonId(raw: String): String? {
+            val t = raw.trim()
+            if (t.isEmpty()) return null
+            if (PHONEISH.matches(t)) {
+                val d = t.filter { it.isDigit() }
+                return if (PHONE.matches(d)) d else null
+            }
+            val h = t.lowercase()
+            return if (USERNAME.matches(h)) h else null
+        }
+
+        /** True when this canonical SK ID is a mobile number rather than a username. */
+        fun isPhone(id: String): Boolean = PHONE.matches(id)
+    }
 }

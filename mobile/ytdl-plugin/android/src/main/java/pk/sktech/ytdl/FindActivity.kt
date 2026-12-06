@@ -44,7 +44,6 @@ class FindActivity : Activity() {
     private var web: WebView? = null
     private var listView: LinearLayout? = null
     private var busy: AlertDialog? = null
-    private val handleRe = Regex("^[a-z0-9_.]{3,24}$")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,12 +69,12 @@ class FindActivity : Activity() {
     }
 
     private fun signupForm() {
-        val id = field("SK ID (username) — unique", false)
+        val id = field("SK ID — username YA mobile number", false)
         val nm = field("Aapka naam", false)
         val pw = field("Password", true)
-        formDialog("Nayi SK ID", listOf(tvHint("Sirf chhote letters, numbers, _ ya . (3–24)"), id, nm, pw)) {
-            val h = id.text.toString().trim().lowercase(); val p = pw.text.toString()
-            if (!handleRe.matches(h)) { toast("SK ID theek nahi"); return@formDialog }
+        formDialog("Nayi SK ID", listOf(tvHint("Username (a–z, 0–9, _ .) ya mobile number"), id, nm, pw)) {
+            val h = SkAccount.canonId(id.text.toString()) ?: run { toast("SK ID theek nahi (username ya mobile number)"); return@formDialog }
+            val p = pw.text.toString()
             if (p.length < 4) { toast("Password kam az kam 4 characters"); return@formDialog }
             showBusy("SK ID bana rahe hain…")
             net.execute {
@@ -94,10 +93,10 @@ class FindActivity : Activity() {
     }
 
     private fun loginForm() {
-        val id = field("SK ID", false); val pw = field("Password", true)
+        val id = field("SK ID (username ya mobile number)", false); val pw = field("Password", true)
         formDialog("Login", listOf(id, pw)) {
-            val h = id.text.toString().trim().lowercase(); val p = pw.text.toString()
-            if (!handleRe.matches(h) || p.isEmpty()) { toast("SK ID aur password likhein"); return@formDialog }
+            val h = SkAccount.canonId(id.text.toString()); val p = pw.text.toString()
+            if (h == null || p.isEmpty()) { toast("SK ID aur password likhein"); return@formDialog }
             showBusy("Login ho raha hai…")
             net.execute {
                 val r = acct.login(h, p)

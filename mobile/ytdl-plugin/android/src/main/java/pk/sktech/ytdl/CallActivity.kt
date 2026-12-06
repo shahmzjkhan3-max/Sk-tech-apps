@@ -200,16 +200,13 @@ class CallActivity : Activity(), CallUi {
     }
 
     // ============================================================== signup / login
-    private val handleRe = Regex("^[a-z0-9_.]{3,24}$")
-
     private fun signupForm() {
-        val id = field("SK ID (username) — unique", false)
+        val id = field("SK ID — username YA mobile number", false)
         val nm = field("Aapka naam", false)
         val pw = field("Password", true)
-        formDialog("Nayi SK ID", listOf(tvHint("Sirf chhote letters, numbers, _ ya . (3–24)"), id, nm, pw)) {
-            val h = id.text.toString().trim().lowercase()
+        formDialog("Nayi SK ID", listOf(tvHint("Username (a–z, 0–9, _ . — 3 se 24) ya apna mobile number. Dono unique honge."), id, nm, pw)) {
+            val h = SkAccount.canonId(id.text.toString()) ?: run { toast("SK ID theek nahi — username (a–z, 0–9, _ .) ya 10–15 digit ka mobile number"); return@formDialog }
             val p = pw.text.toString()
-            if (!handleRe.matches(h)) { toast("SK ID theek nahi (sirf a–z, 0–9, _ . — 3 se 24 tak)"); return@formDialog }
             if (p.length < 4) { toast("Password kam az kam 4 characters"); return@formDialog }
             showBusy("SK ID bana rahe hain…")
             net.execute {
@@ -228,12 +225,12 @@ class CallActivity : Activity(), CallUi {
     }
 
     private fun loginForm() {
-        val id = field("SK ID", false)
+        val id = field("SK ID (username ya mobile number)", false)
         val pw = field("Password", true)
         formDialog("Login", listOf(id, pw)) {
-            val h = id.text.toString().trim().lowercase()
+            val h = SkAccount.canonId(id.text.toString())
             val p = pw.text.toString()
-            if (!handleRe.matches(h) || p.isEmpty()) { toast("SK ID aur password likhein"); return@formDialog }
+            if (h == null || p.isEmpty()) { toast("SK ID (username ya mobile number) aur password likhein"); return@formDialog }
             showBusy("Login ho raha hai…")
             net.execute {
                 val r = acct.login(h, p)
@@ -256,9 +253,8 @@ class CallActivity : Activity(), CallUi {
 
     // ============================================================== contacts
     private fun addContact() {
-        ask("Contact ki SK ID", false, "Jaise: office_ali") { raw ->
-            val h = raw.trim().lowercase()
-            if (!handleRe.matches(h)) { toast("SK ID theek nahi"); return@ask }
+        ask("Contact ki SK ID", false, "Username ya mobile number") { raw ->
+            val h = SkAccount.canonId(raw) ?: run { toast("SK ID theek nahi (username ya mobile number)"); return@ask }
             if (h == acct.handle()) { toast("Ye to aap ki apni ID hai"); return@ask }
             showBusy("Dhoond rahe hain…")
             net.execute {
