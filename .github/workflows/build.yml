@@ -147,15 +147,23 @@ jobs:
               -Pandroid.injected.signing.store.password="$KS_PASS" \
               -Pandroid.injected.signing.key.alias="${KS_ALIAS:-sktech}" \
               -Pandroid.injected.signing.key.password="$KS_PASS"
-            cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/SK-Downloader.apk"
+            D=app/build/outputs/apk/release; S=release
           else
             echo "::warning::No signing key secret set - building a debug-signed APK."
             ./gradlew assembleDebug --no-daemon
-            cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/SK-Downloader.apk"
+            D=app/build/outputs/apk/debug; S=debug
           fi
-          ls -la "$GITHUB_WORKSPACE/SK-Downloader.apk"
+          # arm64-only APK (small, for modern phones) is the main download; universal is the fallback.
+          cp "$D/app-arm64-v8a-$S.apk" "$GITHUB_WORKSPACE/SK-Downloader.apk"
+          cp "$D/app-universal-$S.apk" "$GITHUB_WORKSPACE/SK-Downloader-all.apk"
+          ls -la "$GITHUB_WORKSPACE"/SK-Downloader*.apk
       - uses: actions/upload-artifact@v4
-        with: { name: android, path: SK-Downloader.apk, if-no-files-found: error }
+        with:
+          name: android
+          if-no-files-found: error
+          path: |
+            SK-Downloader.apk
+            SK-Downloader-all.apk
 
   release:
     needs: [windows, android]
@@ -172,10 +180,12 @@ jobs:
           make_latest: "true"
           body: |
             - **Windows (laptop/PC):** SK-Downloader-Setup.exe
-            - **Android (mobile):** SK-Downloader.apk
+            - **Android (mobile) — chhota, modern phones:** SK-Downloader.apk  (arm64)
+            - **Android — agar upar wala na chale (sab phones):** SK-Downloader-all.apk  (universal)
           files: |
             out/SK-Downloader-Setup.exe
             out/SK-Downloader.apk
+            out/SK-Downloader-all.apk
 
   # Deploys the SK relay (voice/video calls, remote, and SK Find Me live location) to Cloudflare.
   # Runs only when the relay code changes and the CLOUDFLARE_API_TOKEN repo secret is set.

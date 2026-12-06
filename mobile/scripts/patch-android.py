@@ -20,6 +20,10 @@ g = re.sub(r"versionCode \d+", f"versionCode {code}", g)
 g = re.sub(r'versionName "[^"]*"', f'versionName "{name}"', g)
 if "abiFilters" not in g:
     g = g.replace("defaultConfig {", 'defaultConfig {\n        ndk { abiFilters "arm64-v8a", "armeabi-v7a" }', 1)
+# Build a separate APK per CPU type (plus a universal one), so modern phones can install a much
+# smaller arm64-only APK instead of the big all-in-one — fewer "App not installed" / storage issues.
+if "abi {" not in g:
+    g = re.sub(r"(\nandroid \{)", r'\1\n    splits { abi { enable true; reset(); include "arm64-v8a", "armeabi-v7a"; universalApk true } }', g, count=1)
 if "useLegacyPackaging" not in g:
     g = re.sub(r"(\nandroid \{)", r"\1\n    packaging { jniLibs { useLegacyPackaging = true } }", g, count=1)
 gradle.write_text(g)
