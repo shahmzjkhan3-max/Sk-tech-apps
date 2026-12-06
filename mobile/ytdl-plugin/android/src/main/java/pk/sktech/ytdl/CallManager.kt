@@ -123,9 +123,16 @@ class CallManager private constructor() {
         val s = session ?: return
         val name = "sk-conf-" + java.security.SecureRandom().let { r -> val b = ByteArray(4); r.nextBytes(b); b.joinToString("") { "%02x".format(it) } }
         val pass = java.security.SecureRandom().let { r -> val b = ByteArray(16); r.nextBytes(b); b.joinToString("") { "%02x".format(it) } }
-        s.sendConfToPeer(name, pass)                                 // the current peer switches into the group
-        for ((handle, pub, nm) in invitees) ConferenceInvite.ring(ctx.applicationContext, handle, pub, nm, name, pass)
-        s.goConference(name, pass)                                   // we join the group and end the 1:1
+        val app = ctx.applicationContext
+        Thread {
+            // 1) tell the person we're already talking to to switch into the group, 2) ring the new
+            // contacts, then 3) wait a moment so the "conf" message actually reaches the peer over the
+            // relay BEFORE we drop the 1:1 wire (closing it too early was ending the call for both sides).
+            s.sendConfToPeer(name, pass)
+            for ((handle, pub, nm) in invitees) ConferenceInvite.ring(app, handle, pub, nm, name, pass)
+            try { Thread.sleep(900) } catch (e: Exception) {}
+            s.goConference(name, pass)
+        }.apply { isDaemon = true; start() }
     }
 
     internal fun uiConference() = post { ui?.onConference() }
@@ -150,6 +157,26 @@ class CallManager private constructor() {
     fun setSpeaker(ctx: Context, on: Boolean) {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         try {
+            // API 31+: setCommunicationDevice is the reliable path — it connects Bluetooth
+            // immediately, with none of the SCO toggling that forced the old build to be
+            // switched on/off by hand before a headset would take over.
+            if (Build.VERSION.SDK_INT >= 31) {
+                val devs = am.availableCommunicationDevices
+                fun pick(vararg types: Int) = devs.firstOrNull { it.type in types }
+                val target = if (on) {
+                    pick(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+                } else {
+                    pick(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
+                        ?: pick(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET)
+                        ?: pick(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+                }
+                if (target != null) {
+                    am.clearCommunicationDevice()
+                    am.setCommunicationDevice(target)
+                    return
+                }
+            }
+            // legacy path (API < 31)
             if (on) {
                 stopSco(am)
                 @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = true }
@@ -183,6 +210,7 @@ class CallManager private constructor() {
     /** Leave call audio routing and restore the phone to normal when the call ends. */
     fun endAudio(ctx: Context) {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (Build.VERSION.SDK_INT >= 31) { try { am.clearCommunicationDevice() } catch (e: Exception) {} }
         try { stopSco(am) } catch (e: Exception) {}
         try { @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = false } } catch (e: Exception) {}
         try { am.mode = AudioManager.MODE_NORMAL } catch (e: Exception) {}
@@ -344,8 +372,12 @@ class CallSession(
 
     /** Leave this 1:1 call and join the conference group; the UI then opens the conference screen. */
     fun goConference(name: String, pass: String) {
+        val wasVideo = videoOn                       // remember so the camera keeps running into the group
         val dn = SkAccount(ctx).let { it.displayName().ifBlank { it.handle() } }.ifBlank { "Member" }
-        try { GroupCall.get().join(ctx, name, pass, dn) } catch (e: Exception) {}
+        val app = ctx.applicationContext
+        try { GroupCall.get().join(app, name, pass, dn) } catch (e: Exception) {}
+        // if we were on a video call, keep the camera live in the conference (don't let it go dark)
+        if (wasVideo) { try { GroupCall.get().startVideo(app, true) } catch (e: Exception) {} }
         mgr.uiConference()
         close()
     }

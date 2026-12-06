@@ -132,7 +132,8 @@ class CallActivity : Activity(), CallUi {
         // During a call, Back must NOT end it: a video call shrinks to a floating window, any call
         // otherwise just goes to the background (it keeps running via the foreground service).
         if (mgr.inCall) {
-            if (mgr.videoOn && Build.VERSION.SDK_INT >= 26) enterCallPip() else moveTaskToBack(true)
+            // video call → try the small floating window; if PiP is off for the app, just background it
+            if (!(mgr.videoOn && Build.VERSION.SDK_INT >= 26 && enterCallPip())) moveTaskToBack(true)
             return
         }
         if (gc.inGroup) { moveTaskToBack(true); return }   // conference keeps running in the background
@@ -978,14 +979,15 @@ class CallActivity : Activity(), CallUi {
         if (mgr.inCall && mgr.videoOn && Build.VERSION.SDK_INT >= 26) enterCallPip()
     }
 
-    private fun enterCallPip() {
-        try {
+    /** Returns true if the small floating window actually opened; false (e.g. PiP disabled for the app) to fall back. */
+    private fun enterCallPip(): Boolean {
+        return try {
             @Suppress("DEPRECATION")
             val p = android.app.PictureInPictureParams.Builder()
                 .setAspectRatio(android.util.Rational(9, 16))
                 .build()
-            enterPictureInPictureMode(p)
-        } catch (e: Exception) {}
+            enterPictureInPictureMode(p)   // API26+ returns Boolean; false when PiP isn't allowed
+        } catch (e: Exception) { false }
     }
 
     override fun onPictureInPictureModeChanged(isInPip: Boolean, newConfig: android.content.res.Configuration) {
