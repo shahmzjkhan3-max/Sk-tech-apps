@@ -11,7 +11,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import java.util.concurrent.Executors
 
 /**
  * Keeps SK Call alive:
@@ -24,19 +27,55 @@ import android.os.IBinder
  */
 class CallService : Service() {
     private var host: RemoteHost? = null
+    private val main = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor()
+    private var guard: Runnable? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    /** While we keep this phone reachable, poll the registry: if the admin has BLOCKED this account,
+     *  drop offline immediately (stop hosting, end any call) so a blocked user truly can't be reached
+     *  or call out — even with the app in the background. Flaky-net answers default to "active", so a
+     *  bad connection never falsely blocks. */
+    private fun startGuard() {
+        if (guard != null) return
+        val r = object : Runnable {
+            override fun run() {
+                io.execute {
+                    val a = SkAccount(applicationContext)
+                    if (a.isLoggedIn() && !a.myActive()) main.post { onBlocked() }
+                }
+                main.postDelayed(this, 45_000)
+            }
+        }
+        guard = r
+        main.postDelayed(r, 8_000)   // first check soon after going online
+    }
+
+    private fun stopGuard() { guard?.let { main.removeCallbacks(it) }; guard = null }
+
+    private fun onBlocked() {
+        setOnline(this, false)
+        try { CallManager.get(this).hangup("Account blocked by admin") } catch (e: Exception) {}
+        stopHost()
+        cancelIncoming(this)
+        stopGuard()
+        postBlockedNotice(this)
+        stopSelf()
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             OFFLINE -> {
                 setOnline(this, false)
+                stopGuard()
                 stopHost()
                 if (!CallManager.get(this).inCall) { stopSelf(); return START_NOT_STICKY }
             }
             CALL -> {
                 startFg(intent.getStringExtra("text") ?: "Call")
                 ensureHostIfOnline()
+                if (isOnline(this)) startGuard()
                 return START_STICKY
             }
             ENDCALL -> {
@@ -52,6 +91,7 @@ class CallService : Service() {
                 setOnline(this, true)
                 startFg("Available for calls")
                 ensureHost()
+                startGuard()
                 return START_STICKY
             }
         }
@@ -113,7 +153,7 @@ class CallService : Service() {
         return b.build()
     }
 
-    override fun onDestroy() { stopHost(); super.onDestroy() }
+    override fun onDestroy() { stopGuard(); stopHost(); super.onDestroy() }
 
     companion object {
         private const val NOTIF_ID = 4130
@@ -159,6 +199,20 @@ class CallService : Service() {
 
         fun cancelIncoming(ctx: Context) {
             try { (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(INCOMING_ID) } catch (e: Exception) {}
+        }
+
+        private const val BLOCKED_ID = 4132
+        /** Tell the user their account was blocked by the admin (shown even if the app is in the background). */
+        fun postBlockedNotice(ctx: Context) {
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null)
+                nm.createNotificationChannel(NotificationChannel(CHANNEL, "SK Call", NotificationManager.IMPORTANCE_LOW))
+            val open = PendingIntent.getActivity(ctx, 3, Intent(ctx, CallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(ctx, CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(ctx)
+            b.setContentTitle("SK Call").setContentText("Aapka account owner ne block kar diya hai — calls band.")
+                .setSmallIcon(android.R.drawable.ic_menu_call).setAutoCancel(true).setContentIntent(open)
+            try { nm.notify(BLOCKED_ID, b.build()) } catch (e: Exception) {}
         }
 
         private fun prefs(ctx: Context) = ctx.getSharedPreferences("sk_remote_host", Context.MODE_PRIVATE)

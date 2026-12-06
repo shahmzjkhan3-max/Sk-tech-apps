@@ -127,6 +127,21 @@ class CallActivity : Activity(), CallUi {
     override fun onResume() {
         super.onResume(); mgr.ui = this
         if (!mgr.inCall && AppLock.enabled(this) && !AppLock.unlocked && !prompting) showLocked()
+        guardActive()
+    }
+
+    /** Enforce an admin block the moment the app comes to the foreground: lock instantly if the last
+     *  known state was "blocked", then confirm over the network and lock/unlock accordingly. */
+    private fun guardActive() {
+        if (!acct.isLoggedIn()) return
+        if (acct.blockedCached() && !mgr.inCall) lockedScreen("Aapka account owner ne block kar diya hai. Owner se baat karein.")
+        net.execute {
+            val active = acct.myActive()
+            main.post {
+                if (isFinishing) return@post
+                if (!active && !mgr.inCall) { CallService.goOffline(this); lockedScreen("Aapka account owner ne block kar diya hai. Owner se baat karein.") }
+            }
+        }
     }
     override fun onStop() { super.onStop(); if (AppLock.enabled(this)) AppLock.unlocked = false }
     override fun onDestroy() { if (mgr.ui === this) mgr.ui = null; super.onDestroy() }
@@ -690,6 +705,7 @@ class CallActivity : Activity(), CallUi {
 
     // ============================================================== dialling
     private fun startCall(c: Contact) {
+        if (acct.blockedCached()) { lockedScreen("Aapka account owner ne block kar diya hai. Owner se baat karein."); return }
         if (!ensureMicPermission()) return
         if (mgr.inCall) { toast("Pehle se ek call chal rahi hai"); return }
         showBusy("Calling ${c.name.ifBlank { c.handle }}…")

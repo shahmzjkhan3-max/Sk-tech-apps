@@ -83,10 +83,16 @@ class SkAccount(private val ctx: Context) {
      *  error so a flaky connection doesn't lock a user who is actually active). */
     fun myActive(): Boolean {
         val h = handle(); if (h.isEmpty()) return false
-        val r = post(h, JSONObject().put("op", "get")) ?: return true
+        val r = post(h, JSONObject().put("op", "get")) ?: return true   // relay unreachable → don't lock on a flaky net
         if (!r.optBoolean("taken", false)) return true
-        return r.optBoolean("active", false)
+        val active = r.optBoolean("active", false)
+        // remember the last definite answer so the UI can lock instantly (before the network round-trip)
+        prefs.edit().putBoolean("blocked", !active).apply()
+        return active
     }
+
+    /** Last known block state (cached by myActive). Lets the app lock at once, then confirm over the net. */
+    fun blockedCached(): Boolean = prefs.getBoolean("blocked", false)
 
     // ---------- admin (app owner only) ----------
     fun adminList(key: String): JSONArray? {
