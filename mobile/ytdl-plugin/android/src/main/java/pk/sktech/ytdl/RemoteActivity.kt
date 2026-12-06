@@ -218,7 +218,7 @@ class RemoteActivity : Activity() {
                         showBusy("Code:  $code\n\nNow press “Yes / Allow” on the computer.\nCheck that the computer shows the same code.")
                     }
                 }
-                val (c, info) = if (host == null) client.connectRelay(skId!!, pw, expectPub, waiting)
+                val (c, info) = if (host == null) client.connectRelay(skId!!, pw, expectPub, onWaiting = waiting)
                     else client.connect(host, port, pw, expectPub, onWaiting = waiting)
                 client.remember(info)
                 main.post { hideBusy(); toast("✅ Paired with ${info.name}"); startViewer(c, info) }
