@@ -330,7 +330,7 @@ class RemoteClient(private val ctx: Context) {
      * New computers need [password]; then [onWaiting] gets the 6-digit code shown on both screens
      * while the computer's owner presses Allow. Returns the connection and the computer's details.
      */
-    fun connect(host: String, port: Int, password: String?, expectPub: String?, connectMs: Int = 5000, onWaiting: (String) -> Unit): Pair<Connection, Computer> {
+    fun connect(host: String, port: Int, password: String?, expectPub: String?, connectMs: Int = 5000, intent: String = "", onWaiting: (String) -> Unit): Pair<Connection, Computer> {
         val sock = Socket()
         try {
             try {
@@ -350,14 +350,14 @@ class RemoteClient(private val ctx: Context) {
                 else -> "Connection failed: ${e.message ?: e.javaClass.simpleName}"
             }, "unreachable")
         }
-        return handshake(TcpLink(sock), host, port, password, expectPub, onWaiting)
+        return handshake(TcpLink(sock), host, port, password, expectPub, intent, onWaiting)
     }
 
     /** Same as [connect], but through the internet (SK relay) — works from anywhere, no IP needed. */
-    fun connectRelay(skId: String, password: String?, expectPub: String?, onWaiting: (String) -> Unit): Pair<Connection, Computer> =
-        handshake(RelayLink(skId), null, PORT, password, expectPub, onWaiting)
+    fun connectRelay(skId: String, password: String?, expectPub: String?, intent: String = "", onWaiting: (String) -> Unit): Pair<Connection, Computer> =
+        handshake(RelayLink(skId), null, PORT, password, expectPub, intent, onWaiting)
 
-    private fun handshake(link: Link, host: String?, port: Int, password: String?, expectPub: String?, onWaiting: (String) -> Unit): Pair<Connection, Computer> {
+    private fun handshake(link: Link, host: String?, port: Int, password: String?, expectPub: String?, intent: String = "", onWaiting: (String) -> Unit): Pair<Connection, Computer> {
         try {
             link.timeout = 20000
             val input = DataInputStream(link.input)
@@ -383,7 +383,7 @@ class RemoteClient(private val ctx: Context) {
             val okm = hkdf(MessageDigest.getInstance("SHA-256").digest(phoneHello + compHello), ikm, INFO, 68)
             val conn = Connection(link, okm.copyOfRange(0, 32), okm.copyOfRange(32, 64))
             val code = "%06d".format((ByteBuffer.wrap(okm, 64, 4).int.toLong() and 0xffffffffL) % 1_000_000)
-            conn.send(JSONObject().put("t", "hello").put("pw", password ?: ""))
+            conn.send(JSONObject().put("t", "hello").put("pw", password ?: "").put("intent", intent))
             while (true) {
                 val m = conn.recvJson()
                 when (m.optString("t")) {
@@ -450,7 +450,16 @@ class RemoteClient(private val ctx: Context) {
             return "%09d".format(BigInteger(1, d.copyOf(8)).mod(BigInteger.valueOf(1_000_000_000L)).toLong())
         }
 
+        /** A separate 9-digit relay room for CALLS, so calls never collide with screen-control. */
+        fun skIdCall(computerIdHex: String): String {
+            val d = MessageDigest.getInstance("SHA-256").digest("SKR1-call".toByteArray(Charsets.US_ASCII) + hex(computerIdHex))
+            return "%09d".format(BigInteger(1, d.copyOf(8)).mod(BigInteger.valueOf(1_000_000_000L)).toLong())
+        }
+
         fun prettyId(id: String) = if (id.length == 9) "${id.substring(0, 3)} ${id.substring(3, 6)} ${id.substring(6)}" else id
+
+        /** Call port (screen-control is PORT; calls use PORT+1 so both can run at once). */
+        const val CALL_PORT = PORT + 1
 
         /** Is this phone on Wi-Fi / cable (so trying the computer's local addresses makes sense)? */
         fun onLocalNetwork(): Boolean = try {

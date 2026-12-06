@@ -1,0 +1,119 @@
+package pk.sktech.ytdl
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+
+/**
+ * Keeps SK Call alive:
+ *  • "Available for calls" (presence): runs the call-mode listener so your other phones can ring you.
+ *  • During a live call: a foreground service with the microphone (and later camera) so Android
+ *    never kills the call in the background.
+ *
+ * The listener reuses SK Remote's end-to-end-encrypted transport in call mode (a separate relay room
+ * and port), so it never collides with screen-control, and the relay only ever sees ciphertext.
+ */
+class CallService : Service() {
+    private var host: RemoteHost? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            OFFLINE -> {
+                setOnline(this, false)
+                stopHost()
+                if (!CallManager.get(this).inCall) { stopSelf(); return START_NOT_STICKY }
+            }
+            CALL -> {
+                startFg(intent.getStringExtra("text") ?: "Call")
+                ensureHostIfOnline()
+                return START_STICKY
+            }
+            ENDCALL -> {
+                CallManager.get(this).hangup("Ended from the notification")
+                if (!isOnline(this)) { stopSelf(); return START_NOT_STICKY }
+            }
+            else -> { // ONLINE
+                setOnline(this, true)
+                startFg("Available for calls")
+                ensureHost()
+                return START_STICKY
+            }
+        }
+        startFg(if (isOnline(this)) "Available for calls" else "Call")
+        return START_STICKY
+    }
+
+    private fun ensureHostIfOnline() { if (isOnline(this)) ensureHost() }
+
+    private fun ensureHost() {
+        if (host == null) host = RemoteHost(applicationContext, null, RemoteClient.CALL_PORT, callMode = true, discover = false).also { it.start() }
+    }
+
+    private fun stopHost() { try { host?.stop() } catch (e: Exception) {} ; host = null }
+
+    private fun startFg(text: String) {
+        val notif = notification(text)
+        if (Build.VERSION.SDK_INT >= 29) {
+            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (Build.VERSION.SDK_INT >= 30) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            try { startForeground(NOTIF_ID, notif, type) } catch (e: Exception) { startForeground(NOTIF_ID, notif) }
+        } else startForeground(NOTIF_ID, notif)
+    }
+
+    private fun notification(text: String): Notification {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
+            nm.createNotificationChannel(NotificationChannel(CHANNEL, "SK Call", NotificationManager.IMPORTANCE_LOW))
+        }
+        val open = PendingIntent.getActivity(this, 0, Intent(this, CallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this)
+        b.setContentTitle("SK Call").setContentText(text).setSmallIcon(android.R.drawable.ic_menu_call)
+            .setOngoing(true).setContentIntent(open)
+        if (CallManager.get(this).inCall) {
+            val end = PendingIntent.getService(this, 2, Intent(this, CallService::class.java).setAction(ENDCALL),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            b.addAction(Notification.Action.Builder(0, "Hang up", end).build())
+        }
+        return b.build()
+    }
+
+    override fun onDestroy() { stopHost(); super.onDestroy() }
+
+    companion object {
+        private const val NOTIF_ID = 4130
+        private const val CHANNEL = "sk_call"
+        const val ONLINE = "pk.sktech.ytdl.CALL_ONLINE"
+        const val OFFLINE = "pk.sktech.ytdl.CALL_OFFLINE"
+        const val CALL = "pk.sktech.ytdl.CALL_ACTIVE"
+        const val ENDCALL = "pk.sktech.ytdl.CALL_END"
+
+        private fun prefs(ctx: Context) = ctx.getSharedPreferences("sk_remote_host", Context.MODE_PRIVATE)
+        fun isOnline(ctx: Context) = prefs(ctx).getBoolean("call_online", false)
+        private fun setOnline(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("call_online", on).apply()
+
+        private fun send(ctx: Context, action: String, text: String? = null) {
+            val i = Intent(ctx, CallService::class.java).setAction(action)
+            if (text != null) i.putExtra("text", text)
+            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
+        }
+
+        fun goOnline(ctx: Context) = send(ctx, ONLINE)
+        fun goOffline(ctx: Context) = send(ctx, OFFLINE)
+        /** Called by CallManager when a call begins. */
+        fun start(ctx: Context, text: String) = send(ctx, CALL, text)
+        /** Called by CallManager when a call ends. */
+        fun stop(ctx: Context) {
+            if (isOnline(ctx)) send(ctx, ONLINE) else ctx.startService(Intent(ctx, CallService::class.java).setAction(OFFLINE))
+        }
+    }
+}

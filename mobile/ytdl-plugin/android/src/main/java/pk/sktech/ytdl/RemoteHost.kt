@@ -55,9 +55,16 @@ import java.nio.ByteBuffer
  * A viewer must know this phone's remote password the first time (then it is remembered). The phone
  * must be unlocked to be controlled — Android blocks all input on the lock screen.
  */
-class RemoteHost(private val ctx: Context, private val svc: RemoteHostService) {
+class RemoteHost(
+    private val ctx: Context,
+    private val svc: RemoteHostService?,
+    private val port: Int = RemoteClient.PORT,
+    private val callMode: Boolean = false,   // true = voice/video calls instead of screen control
+    private val discover: Boolean = true,
+) {
     private val client = RemoteClient(ctx)
     private val prefs = ctx.getSharedPreferences("sk_remote_host", Context.MODE_PRIVATE)
+    private fun room() = if (callMode) RemoteClient.skIdCall(hex(deviceId)) else skId()
     private val identity: KeyPair get() = client.identity
     private val deviceId: ByteArray get() = client.deviceId
     private val name = (Build.MANUFACTURER.replaceFirstChar { it.uppercase() } + " " + Build.MODEL).take(60)
@@ -91,7 +98,7 @@ class RemoteHost(private val ctx: Context, private val svc: RemoteHostService) {
         if (running) return
         running = true
         Thread { acceptLoop() }.start()
-        Thread { discoveryLoop() }.start()
+        if (discover) Thread { discoveryLoop() }.start()
         Thread { relayLoop() }.start()
     }
 
@@ -106,7 +113,7 @@ class RemoteHost(private val ctx: Context, private val svc: RemoteHostService) {
     // ---------- same Wi-Fi: TCP ----------
     private fun acceptLoop() {
         try {
-            val s = ServerSocket(RemoteClient.PORT); server = s
+            val s = ServerSocket(port); server = s
             while (running) {
                 val sock = try { s.accept() } catch (e: Exception) { if (running) continue else break }
                 Thread { serve(TcpHostLink(sock)) }.start()
@@ -119,7 +126,7 @@ class RemoteHost(private val ctx: Context, private val svc: RemoteHostService) {
             DatagramSocket(RemoteClient.DISCOVERY_PORT).use { s ->
                 s.soTimeout = 1000
                 val reply = MAGIC + "!".toByteArray() +
-                    JSONObject().put("id", hex(deviceId)).put("name", name).put("port", RemoteClient.PORT).toString().toByteArray(Charsets.UTF_8)
+                    JSONObject().put("id", hex(deviceId)).put("name", name).put("port", port).toString().toByteArray(Charsets.UTF_8)
                 val buf = ByteArray(64)
                 while (running) {
                     val p = DatagramPacket(buf, buf.size)
@@ -137,7 +144,7 @@ class RemoteHost(private val ctx: Context, private val svc: RemoteHostService) {
     private fun relayLoop() {
         while (running) {
             val latch = CountDownLatch(1)
-            val ws = http.newWebSocket(Request.Builder().url("${RemoteClient.RELAY_URL}/h/${skId()}?k=${relayKey()}").build(),
+            val ws = http.newWebSocket(Request.Builder().url("${RemoteClient.RELAY_URL}/h/${room()}?k=${relayKey()}").build(),
                 object : WebSocketListener() {
                     override fun onMessage(webSocket: WebSocket, text: String) {
                         if (text.startsWith("{")) try {
@@ -160,7 +167,7 @@ class RemoteHost(private val ctx: Context, private val svc: RemoteHostService) {
 
     private fun takeRelay(ch: String) {
         try {
-            val link = WsHostLink("${RemoteClient.RELAY_URL}/a/${skId()}/$ch?k=${relayKey()}")
+            val link = WsHostLink("${RemoteClient.RELAY_URL}/a/${room()}/$ch?k=${relayKey()}")
             serve(link)
         } catch (e: Exception) { }
     }
@@ -194,7 +201,11 @@ class RemoteHost(private val ctx: Context, private val svc: RemoteHostService) {
 
             val hello = ch.recvJson()
             if (hello.optString("t") != "hello") return
-            if (!prefs.getBoolean("enabled", false)) { ch.sendJson(JSONObject().put("t", "err").put("msg", "Remote is turned off on this phone.")); return }
+            val wantsCall = hello.optString("intent") == "call"
+            if (wantsCall && (svc != null)) { ch.sendJson(JSONObject().put("t", "err").put("msg", "This phone is not available for calls.")); return }
+            if (!wantsCall && svc == null) { ch.sendJson(JSONObject().put("t", "err").put("msg", "This phone is set up for calls, not screen control.")); return }
+            val enabledKey = if (callMode) "call_online" else "enabled"
+            if (!prefs.getBoolean(enabledKey, false)) { ch.sendJson(JSONObject().put("t", "err").put("msg", if (callMode) "Calls are turned off on this phone." else "Remote is turned off on this phone.")); return }
             val pubHex = hex(vStatic)
             if (!paired(pubHex)) {
                 if (!hasPassword()) { ch.sendJson(JSONObject().put("t", "err").put("msg", "Set a remote password on this phone first (Remote → Let another phone control this one → Set password).")); return }
@@ -211,14 +222,20 @@ class RemoteHost(private val ctx: Context, private val svc: RemoteHostService) {
             ch.sendJson(JSONObject().put("t", "ok").put("name", name).put("id", hex(deviceId))
                 .put("addrs", JSONArray(client.myAddresses().map { it.second })).put("monitors", 1).put("kind", "phone"))
 
+            if (hello.optString("intent") == "call") {
+                // A voice/video call, not screen control — hand the encrypted channel to the call layer.
+                CallManager.get(ctx).onIncoming(ctx, ch, vName)
+                return
+            }
+
             session = Session(ch, vName).also { sessions.add(it) }
-            svc.updateNotification(sessions.size)
+            svc?.updateNotification(sessions.size)
             Thread { screenLoop(session!!) }.start()
             inputLoop(session!!)
         } catch (e: Exception) {
             // a dropped viewer must never crash the host
         } finally {
-            session?.let { sessions.remove(it); it.close(); svc.updateNotification(sessions.size) }
+            session?.let { sessions.remove(it); it.close(); svc?.updateNotification(sessions.size) }
             try { link.close() } catch (e: Exception) {}
         }
     }
@@ -231,9 +248,10 @@ class RemoteHost(private val ctx: Context, private val svc: RemoteHostService) {
                 // wait for a free slot (keeps up to `window` frames travelling at once)
                 if (!s.slots.tryAcquire(5, TimeUnit.SECONDS)) continue
                 if (!s.alive) break
-                val seq = svc.frameSeq.get()
+                val sv = svc ?: break
+                val seq = sv.frameSeq.get()
                 if (seq == lastSeq) { s.slots.release(); Thread.sleep(40); continue }
-                val jpeg = svc.encode(s.maxWidth, s.quality)
+                val jpeg = sv.encode(s.maxWidth, s.quality)
                 if (jpeg == null) { s.slots.release(); Thread.sleep(80); continue }
                 lastSeq = seq
                 s.ch.send(RemoteClient.T_JPEG, jpeg)

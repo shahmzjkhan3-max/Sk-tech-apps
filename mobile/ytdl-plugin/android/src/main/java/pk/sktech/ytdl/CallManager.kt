@@ -1,0 +1,279 @@
+package pk.sktech.ytdl
+
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONObject
+
+/**
+ * SK Call — voice / video / chat between two phones that both run this app.
+ *
+ * It rides the SAME end-to-end-encrypted channel as SK Remote (ECDH + AES-GCM over the SK relay or
+ * the local network), so the relay only ever sees ciphertext — nobody in the middle can hear the
+ * call, watch the video, or read the messages. A call is never recorded or stored anywhere. Each
+ * call uses fresh ephemeral keys. Only a phone paired with this phone's password (and allowed once)
+ * can reach it.
+ *
+ * Audio: 16 kHz mono PCM, captured with VOICE_COMMUNICATION so the platform's echo canceller,
+ * noise suppressor and gain control are used — clear, feedback-free, low-bandwidth.
+ */
+
+/** One encrypted call channel — same shape whether we are the caller (Connection) or callee (HostChannel). */
+interface CallWire {
+    fun send(type: Int, data: ByteArray)
+    fun sendJson(j: JSONObject)
+    fun recv(): ByteArray
+    fun close()
+}
+
+private fun wireOf(ch: RemoteHost.HostChannel) = object : CallWire {
+    override fun send(type: Int, data: ByteArray) = ch.send(type, data)
+    override fun sendJson(j: JSONObject) = ch.sendJson(j)
+    override fun recv(): ByteArray = ch.recv()
+    override fun close() = ch.close()
+}
+
+internal fun wireOf(conn: RemoteClient.Connection) = object : CallWire {
+    override fun send(type: Int, data: ByteArray) = conn.send(type, data)
+    override fun sendJson(j: JSONObject) = conn.send(j)
+    override fun recv(): ByteArray = conn.recv()
+    override fun close() = conn.close()
+}
+
+/** What the on-screen call UI (CallActivity) listens to. All callbacks arrive on the main thread. */
+interface CallUi {
+    fun onRinging(peer: String, incoming: Boolean)
+    fun onConnected()
+    fun onEnded(reason: String?)
+    fun onChat(text: String)
+    fun onPeerMedia(mic: Boolean, cam: Boolean)
+    fun onVideoFrame(jpeg: ByteArray)
+}
+
+class CallManager private constructor() {
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile private var session: CallSession? = null
+    @Volatile var ui: CallUi? = null
+
+    val inCall get() = session != null
+    val peerName get() = session?.peer ?: ""
+    val isIncoming get() = session?.incoming == true
+
+    // ---------- incoming (callee side, called from RemoteHost.serve — blocks until the call ends) ----------
+    fun onIncoming(ctx: Context, ch: RemoteHost.HostChannel, peerName: String) {
+        if (session != null) { try { ch.sendJson(JSONObject().put("t", "busy")); ch.close() } catch (e: Exception) {} ; return }
+        val s = CallSession(ctx.applicationContext, wireOf(ch), peerName, incoming = true, mgr = this)
+        session = s
+        CallService.start(ctx, "Incoming call from $peerName")
+        post { ui?.onRinging(peerName, true) }
+        wake(ctx, peerName)
+        s.run()   // blocks on this thread until the call ends
+        session = null
+        CallService.stop(ctx)
+        post { ui?.onEnded(null) }
+    }
+
+    // ---------- outgoing (caller side, runs on its own thread) ----------
+    fun startOutgoing(ctx: Context, wire: CallWire, peerName: String) {
+        if (session != null) { try { wire.close() } catch (e: Exception) {} ; return }
+        val s = CallSession(ctx.applicationContext, wire, peerName, incoming = false, mgr = this)
+        session = s
+        CallService.start(ctx, "Calling $peerName…")
+        post { ui?.onRinging(peerName, false) }
+        Thread {
+            s.run()
+            session = null
+            CallService.stop(ctx)
+            post { ui?.onEnded(null) }
+        }.apply { isDaemon = true; start() }
+    }
+
+    // ---------- commands from the UI ----------
+    fun accept() = session?.accept()
+    fun hangup(reason: String? = null) = session?.hangup(reason)
+    fun sendChat(text: String) = session?.sendChat(text)
+    fun setMicMuted(m: Boolean) = session?.setMicMuted(m)
+    fun setSpeaker(ctx: Context, on: Boolean) {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = on }
+    }
+
+    internal fun post(r: () -> Unit) = main.post(r)
+    internal fun uiConnected() = post { ui?.onConnected() }
+    internal fun uiEnded(reason: String?) = post { ui?.onEnded(reason) }
+    internal fun uiChat(t: String) = post { ui?.onChat(t) }
+    internal fun uiPeerMedia(mic: Boolean, cam: Boolean) = post { ui?.onPeerMedia(mic, cam) }
+    internal fun uiVideo(b: ByteArray) = post { ui?.onVideoFrame(b) }
+
+    /** Open the call screen so an incoming call rings on top of whatever is showing. */
+    private fun wake(ctx: Context, peer: String) {
+        try {
+            ctx.startActivity(Intent(ctx, CallActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("incoming", true).putExtra("peer", peer))
+        } catch (e: Exception) {}
+    }
+
+    companion object {
+        @Volatile private var inst: CallManager? = null
+        fun get(ctx: Context): CallManager = inst ?: synchronized(this) { inst ?: CallManager().also { inst = it } }
+    }
+}
+
+/**
+ * One live call. Owns the mic capture + speaker playback and the receive loop.
+ * The receive loop runs on the calling thread (run()); mic + playback run on their own threads.
+ */
+class CallSession(
+    private val ctx: Context,
+    private val wire: CallWire,
+    val peer: String,
+    val incoming: Boolean,
+    private val mgr: CallManager,
+) {
+    @Volatile private var alive = true
+    @Volatile private var accepted = false
+    @Volatile private var micMuted = false
+    private var recordThread: Thread? = null
+    private var playThread: Thread? = null
+    private val playQ = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+
+    companion object {
+        const val RATE = 16000
+        val T_AUDIO = RemoteClient.T_AUDIO
+        val T_JPEG = RemoteClient.T_JPEG
+        val T_JSON = RemoteClient.T_JSON
+    }
+
+    fun run() {
+        try {
+            if (!incoming) {
+                // caller: ring the far phone and wait for its answer
+                wire.sendJson(JSONObject().put("t", "ring"))
+            }
+            while (alive) {
+                val p = try { wire.recv() } catch (e: Exception) { break }
+                when (p[0].toInt()) {
+                    T_AUDIO -> if (accepted) { if (playQ.size > 20) playQ.clear(); playQ.offer(p.copyOfRange(1, p.size)) }
+                    T_JPEG -> if (accepted) mgr.uiVideo(p.copyOfRange(1, p.size))
+                    T_JSON -> handleJson(JSONObject(String(p, 1, p.size - 1, Charsets.UTF_8)))
+                }
+            }
+        } catch (e: Exception) {
+        } finally {
+            close()
+        }
+    }
+
+    private fun handleJson(m: JSONObject) {
+        when (m.optString("t")) {
+            "ring" -> {}  // already ringing via onIncoming
+            "accept" -> startMedia()
+            "reject" -> { mgr.uiEnded("Call declined"); close() }
+            "busy" -> { mgr.uiEnded("The other phone is on another call"); close() }
+            "hangup" -> { mgr.uiEnded(m.optString("why").ifBlank { "Call ended" }); close() }
+            "chat" -> mgr.uiChat(m.optString("text"))
+            "media" -> mgr.uiPeerMedia(m.optBoolean("mic", true), m.optBoolean("cam", false))
+        }
+    }
+
+    /** Callee pressed Accept. */
+    fun accept() {
+        if (accepted) return
+        try { wire.sendJson(JSONObject().put("t", "accept")) } catch (e: Exception) {}
+        startMedia()
+    }
+
+    private fun startMedia() {
+        if (accepted) return
+        accepted = true
+        mgr.setSpeaker(ctx, false)
+        mgr.uiConnected()
+        startPlayback()
+        startCapture()
+        try { wire.sendJson(JSONObject().put("t", "media").put("mic", !micMuted).put("cam", false)) } catch (e: Exception) {}
+    }
+
+    fun setMicMuted(m: Boolean) {
+        micMuted = m
+        try { wire.sendJson(JSONObject().put("t", "media").put("mic", !m).put("cam", false)) } catch (e: Exception) {}
+    }
+
+    fun sendChat(text: String) {
+        try { wire.sendJson(JSONObject().put("t", "chat").put("text", text)) } catch (e: Exception) {}
+    }
+
+    fun hangup(reason: String?) {
+        try { wire.sendJson(JSONObject().put("t", "hangup").put("why", reason ?: "Call ended")) } catch (e: Exception) {}
+        close()
+    }
+
+    fun close() {
+        if (!alive) return
+        alive = false
+        recordThread = null; playThread = null
+        playQ.clear()
+        try { wire.close() } catch (e: Exception) {}
+    }
+
+    // ---------- microphone → far phone ----------
+    private fun startCapture() {
+        if (recordThread != null) return
+        val t = Thread {
+            var rec: AudioRecord? = null
+            try {
+                val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, RATE,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, RATE * 2 / 2))
+                val id = rec.audioSessionId
+                try { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(id)?.enabled = true } catch (e: Exception) {}
+                try { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(id)?.enabled = true } catch (e: Exception) {}
+                try { if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(id)?.enabled = true } catch (e: Exception) {}
+                rec.startRecording()
+                val buf = ByteArray(640 * 2)  // ~40 ms at 16 kHz mono
+                while (alive && recordThread === Thread.currentThread()) {
+                    val n = rec.read(buf, 0, buf.size)
+                    if (n > 0 && !micMuted) {
+                        try { wire.send(T_AUDIO, buf.copyOf(n)) } catch (e: Exception) { break }
+                    }
+                }
+            } catch (e: Exception) {
+            } finally { try { rec?.stop(); rec?.release() } catch (e: Exception) {} }
+        }
+        recordThread = t; t.isDaemon = true; t.start()
+    }
+
+    // ---------- far phone → speaker ----------
+    private fun startPlayback() {
+        if (playThread != null) return
+        val t = Thread {
+            var track: AudioTrack? = null
+            try {
+                val min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                    .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                    .setBufferSizeInBytes(maxOf(min, RATE)) .setTransferMode(AudioTrack.MODE_STREAM).build()
+                track.play()
+                while (alive && playThread === Thread.currentThread()) {
+                    val p = playQ.poll(400, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+                    track.write(p, 0, p.size)
+                }
+            } catch (e: Exception) {
+            } finally { try { track?.stop(); track?.release() } catch (e: Exception) {} }
+        }
+        playThread = t; t.isDaemon = true; t.start()
+    }
+}

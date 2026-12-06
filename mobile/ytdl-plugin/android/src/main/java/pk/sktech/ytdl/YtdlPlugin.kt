@@ -107,6 +107,13 @@ class YtdlPlugin : Plugin() {
         call.resolve()
     }
 
+    // ---------- SK Call: voice / video / chat between your phones ----------
+    @PluginMethod
+    fun openCall(call: PluginCall) {
+        activity.startActivity(Intent(context, CallActivity::class.java))
+        call.resolve()
+    }
+
     // ---------- host: let your OWN other phone see & control THIS phone ----------
     @PluginMethod
     fun remoteHostStatus(call: PluginCall) {
