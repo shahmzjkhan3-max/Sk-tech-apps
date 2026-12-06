@@ -44,6 +44,7 @@ class CallActivity : Activity(), CallUi {
     private val gc by lazy { GroupCall.get() }
     private val vm by lazy { VoiceMsg(this) }
     private var gcList: LinearLayout? = null
+    private val REQ_LOCK = 9120
     private val main = Handler(Looper.getMainLooper())
     private val net = Executors.newSingleThreadExecutor()
     private val prefs by lazy { getSharedPreferences("sk_remote_host", Context.MODE_PRIVATE) }
@@ -67,7 +68,38 @@ class CallActivity : Activity(), CallUi {
             or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         mgr.ui = this
         val incoming = intent?.getBooleanExtra("incoming", false) == true
+        // App lock: ask for the phone's unlock before showing anything (but never block an incoming call)
+        if (!incoming && !mgr.inCall && AppLock.enabled(this) && !AppLock.unlocked) showLocked() else enterApp()
+    }
+
+    private fun enterApp() {
+        val incoming = intent?.getBooleanExtra("incoming", false) == true
         if (incoming && mgr.inCall) ringScreen(mgr.peerName) else if (mgr.inCall) callScreen() else listScreen()
+    }
+
+    // ---------- app lock (WhatsApp-style) ----------
+    private var prompting = false
+    private fun showLocked() {
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(24), dp(24), dp(24), dp(24)) }
+        root.addView(tv("🔒 SK Call", 24f, bold = true).apply { gravity = Gravity.CENTER })
+        root.addView(tv("Kholne ke liye phone ka lock / fingerprint", 14f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(20)) })
+        root.addView(bigBtn("🔓 Unlock", "#2563eb") { promptLock() })
+        setContentView(ScrollView(this).apply { addView(root) })
+        promptLock()
+    }
+    private fun promptLock() {
+        if (prompting) return
+        val i = AppLock.intent(this, "SK Call", "Kholne ke liye phone ka lock lagayein")
+        if (i == null) { AppLock.unlocked = true; enterApp(); return }  // phone lock hata diya → andar jaane dein
+        prompting = true
+        try { startActivityForResult(i, REQ_LOCK) } catch (e: Exception) { prompting = false; AppLock.unlocked = true; enterApp() }
+    }
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_LOCK) {
+            prompting = false
+            if (resultCode == Activity.RESULT_OK) { AppLock.unlocked = true; enterApp() } else finish()
+        }
     }
 
     override fun onNewIntent(intent: android.content.Intent?) {
@@ -75,7 +107,11 @@ class CallActivity : Activity(), CallUi {
         if (intent?.getBooleanExtra("incoming", false) == true && mgr.inCall) ringScreen(mgr.peerName)
     }
 
-    override fun onResume() { super.onResume(); mgr.ui = this }
+    override fun onResume() {
+        super.onResume(); mgr.ui = this
+        if (!mgr.inCall && AppLock.enabled(this) && !AppLock.unlocked && !prompting) showLocked()
+    }
+    override fun onStop() { super.onStop(); if (AppLock.enabled(this)) AppLock.unlocked = false }
     override fun onDestroy() { if (mgr.ui === this) mgr.ui = null; super.onDestroy() }
 
     data class Contact(val handle: String, val name: String, val pub: String)
@@ -230,15 +266,27 @@ class CallActivity : Activity(), CallUi {
     }
 
     private fun profileMenu() {
+        val lockLabel = if (AppLock.enabled(this)) "🔒  App lock: ON (band karein)" else "🔒  App lock: OFF (chaloo karein)"
         dlg().setTitle("SK ID: ${acct.handle()}")
-            .setItems(arrayOf("✏️  Naam badlein", "🛠  Admin panel (owner)", "🚪  Logout")) { _, i ->
+            .setItems(arrayOf("✏️  Naam badlein", lockLabel, "🛠  Admin panel (owner)", "🚪  Logout")) { _, i ->
                 when (i) {
                     0 -> ask("Aapka naam", false, "Jo doosron ko dikhe") { n -> if (n.isNotBlank()) net.execute { acct.setDisplayName(n.trim()); main.post { listScreen() } } }
-                    1 -> adminPanel()
-                    2 -> dlg().setTitle("Logout?").setMessage("Is phone se logout ho jayenge. Dobara isi SK ID + password se login kar sakte hain.")
+                    1 -> toggleAppLock()
+                    2 -> adminPanel()
+                    3 -> dlg().setTitle("Logout?").setMessage("Is phone se logout ho jayenge. Dobara isi SK ID + password se login kar sakte hain.")
                         .setPositiveButton("Logout") { _, _ -> acct.logout(); CallService.goOffline(this); listScreen() }.setNegativeButton("Cancel", null).show()
                 }
             }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun toggleAppLock() {
+        if (AppLock.enabled(this)) {
+            AppLock.setEnabled(this, false); toast("App lock band kar diya")
+        } else {
+            if (!AppLock.deviceSecure(this)) { toast("Pehle phone par screen lock / fingerprint / PIN set karein, phir App lock chaloo karein"); return }
+            AppLock.setEnabled(this, true); AppLock.unlocked = true
+            toast("App lock chaloo — ab har dafa kholne par fingerprint/PIN maanga jayega")
+        }
     }
 
     // ============================================================== admin panel (app owner only)

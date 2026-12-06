@@ -44,13 +44,45 @@ class FindActivity : Activity() {
     private var web: WebView? = null
     private var listView: LinearLayout? = null
     private var busy: AlertDialog? = null
+    private var prompting = false
+    private val REQ_LOCK = 9120
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        route()
+        if (AppLock.enabled(this) && !AppLock.unlocked) showLocked() else route()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (AppLock.enabled(this) && !AppLock.unlocked && !prompting) showLocked()
+    }
+    override fun onStop() { super.onStop(); if (AppLock.enabled(this)) AppLock.unlocked = false }
     override fun onDestroy() { LocBus.listener = null; super.onDestroy() }
+
+    // ---------- app lock (WhatsApp-style) ----------
+    private fun showLocked() {
+        LocBus.listener = null
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(24), dp(24), dp(24), dp(24)) }
+        root.addView(tv("🔒 SK Find Me", 24f, bold = true).apply { gravity = Gravity.CENTER })
+        root.addView(tv("Kholne ke liye phone ka lock / fingerprint", 14f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(20)) })
+        root.addView(bigBtn("🔓 Unlock", "#2563eb") { promptLock() })
+        setContentView(ScrollView(this).apply { addView(root) })
+        promptLock()
+    }
+    private fun promptLock() {
+        if (prompting) return
+        val i = AppLock.intent(this, "SK Find Me", "Kholne ke liye phone ka lock lagayein")
+        if (i == null) { AppLock.unlocked = true; route(); return }
+        prompting = true
+        try { startActivityForResult(i, REQ_LOCK) } catch (e: Exception) { prompting = false; AppLock.unlocked = true; route() }
+    }
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_LOCK) {
+            prompting = false
+            if (resultCode == Activity.RESULT_OK) { AppLock.unlocked = true; route() } else finish()
+        }
+    }
 
     private fun route() {
         if (!acct.isLoggedIn()) { accountGate(); return }
@@ -224,15 +256,26 @@ class FindActivity : Activity() {
     }
 
     private fun settingsMenu() {
+        val lockLabel = if (AppLock.enabled(this)) "🔒 App lock: ON (band karein)" else "🔒 App lock: OFF (chaloo karein)"
         dlg().setTitle("SK Find Me")
-            .setItems(arrayOf("👨‍👩‍👧 Family group badlein", "🛠 Admin panel (owner)", "❓ Istemal ka tareeqa (Guide)", "🚪 Logout")) { _, i ->
+            .setItems(arrayOf("👨‍👩‍👧 Family group badlein", lockLabel, "🛠 Admin panel (owner)", "❓ Istemal ka tareeqa (Guide)", "🚪 Logout")) { _, i ->
                 when (i) {
                     0 -> groupSetup()
-                    1 -> adminPanel()
-                    2 -> findGuide()
-                    3 -> { acct.logout(); route() }
+                    1 -> toggleAppLock()
+                    2 -> adminPanel()
+                    3 -> findGuide()
+                    4 -> { acct.logout(); route() }
                 }
             }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun toggleAppLock() {
+        if (AppLock.enabled(this)) { AppLock.setEnabled(this, false); toast("App lock band kar diya") }
+        else {
+            if (!AppLock.deviceSecure(this)) { toast("Pehle phone par screen lock / fingerprint / PIN set karein"); return }
+            AppLock.setEnabled(this, true); AppLock.unlocked = true
+            toast("App lock chaloo — ab har dafa kholne par fingerprint/PIN maanga jayega")
+        }
     }
 
     // ============================================================== user guide (Roman Urdu)
