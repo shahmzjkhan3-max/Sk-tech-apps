@@ -64,7 +64,8 @@ class FindActivity : Activity() {
         root.addView(tv("📍 SK Find Me", 26f, bold = true).apply { gravity = Gravity.CENTER })
         root.addView(tv("Wahi SK ID + password jo SK Call mein hai, usi se yahan bhi login karein. Nayi ID yahan bhi ban sakti hai (owner activate karega).", 13f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(26)) })
         root.addView(bigBtn("Login (SK ID)", "#2563eb") { loginForm() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
-        root.addView(bigBtn("Nayi SK ID banayein", "#334155") { signupForm() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        root.addView(bigBtn("Nayi SK ID banayein", "#334155") { signupForm() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+        root.addView(bigBtn("❓ Istemal ka tareeqa (Guide)", "#334155") { findGuide() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         setContentView(ScrollView(this).apply { addView(root) })
     }
 
@@ -224,13 +225,47 @@ class FindActivity : Activity() {
 
     private fun settingsMenu() {
         dlg().setTitle("SK Find Me")
-            .setItems(arrayOf("👨‍👩‍👧 Family group badlein", "🛠 Admin panel (owner)", "🚪 Logout")) { _, i ->
+            .setItems(arrayOf("👨‍👩‍👧 Family group badlein", "🛠 Admin panel (owner)", "❓ Istemal ka tareeqa (Guide)", "🚪 Logout")) { _, i ->
                 when (i) {
                     0 -> groupSetup()
                     1 -> adminPanel()
-                    2 -> { acct.logout(); route() }
+                    2 -> findGuide()
+                    3 -> { acct.logout(); route() }
                 }
             }.setNegativeButton("Cancel", null).show()
+    }
+
+    // ============================================================== user guide (Roman Urdu)
+    private fun findGuide() {
+        LocBus.listener = null
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(18), dp(18), dp(18), dp(28)) }
+        root.addView(tv("📍 SK Find Me — Istemal ka tareeqa", 21f, bold = true))
+        root.addView(bigBtn("← Wapis", "#334155") { route() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(10); bottomMargin = dp(6) })
+        fun sec(h: String, b: String) {
+            root.addView(tv(h, 17f, Color.parseColor("#93c5fd"), bold = true).apply { setPadding(0, dp(16), 0, dp(4)) })
+            root.addView(tv(b, 14f, Color.parseColor("#e5e7eb")))
+        }
+        sec("1) Login (wahi SK ID jo SK Call ki hai)",
+            "• SK Call wali SK ID + password yahan bhi chalti hai. ID = username ya mobile number.\n" +
+            "• ID na ho to “Nayi SK ID banayein” — owner (admin) activate karega, phir chalegi.")
+        sec("2) Family group banayein",
+            "• Login ke baad ek family group ka naam + group password daalein (jaise naam: ghar-wale).\n" +
+            "• Ghar ke sab log apne phone mein wahi naam + wahi group password daalein — tabhi ek dusre ki location dikhegi.\n" +
+            "• Ye group password aap ke login password se alag hai — sirf family circle ke liye.")
+        sec("3) Apni location share karein",
+            "• Upar “Sharing: On/Off” se apni location share on/off karein.\n" +
+            "• Pehli dafa location ki ijazat (hamesha/allow) de dein taake background mein bhi chale.\n" +
+            "• Off rakhein to aap doosron ko dekh sakte hain magar aap ki location nahi jati (consent).")
+        sec("4) Map",
+            "• Sab family members map par nazar aayenge — kis ne kitni der pehle update kiya woh bhi.\n" +
+            "• Kisi member par tap karke us par zoom.")
+        sec("5) Owner / Admin panel",
+            "• ⚙ → Admin panel (sirf owner) → admin key. Users Activate/Block kar sakte hain.\n" +
+            "• Yehi list SK Call par bhi lagti hai — ek hi control dono apps ke liye.")
+        sec("6) Privacy",
+            "• Location end-to-end encrypted hai — relay sirf “noise” dekhta hai, kisi ko pata nahi chalta aap kaun hain ya kahan.\n" +
+            "• Google Find My ke barkhilaf, yahan service bhi aap ki location nahi parh sakti.")
+        setContentView(ScrollView(this).apply { addView(root) })
     }
 
     private fun render(members: List<LocBus.Member>) {

@@ -105,6 +105,7 @@ class CallActivity : Activity(), CallUi {
         root.addView(card("👥  Group call (2–8 bande ek saath)", if (gc.inGroup) "Jaari: ${gc.groupName} — tap karke khole" else "Ek group code se sab milkar baat karein") { groupCallScreen() })
         val unread = vm.unplayedCount()
         root.addView(card("🎤  Voice messages" + if (unread > 0) "  ($unread nayi)" else "", "Sunein · ek ya kai logon ko bhejein") { voiceInbox() })
+        root.addView(card("❓  Istemal ka tareeqa (Guide)", "Sab kuch kaise chalana hai — Roman Urdu") { callGuide() })
 
         root.addView(tv("Contacts", 16f, bold = true).apply { setPadding(0, dp(14), 0, dp(6)) })
         root.addView(card("🎤  Voice message (kai logon ko)", "Ek baar record karke kai contacts ko bhejein") { voiceToMany() })
@@ -187,7 +188,44 @@ class CallActivity : Activity(), CallUi {
         root.addView(tv("📞 SK Call", 26f, bold = true).apply { gravity = Gravity.CENTER })
         root.addView(tv("Apni SK ID banayein — har banday ki alag, unique ID. Isi ID + password se kisi bhi phone par login. End-to-end encrypted.", 13f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(26)) })
         root.addView(bigBtn("Nayi SK ID banayein", "#2563eb") { signupForm() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
-        root.addView(bigBtn("Login (pehle se ID hai)", "#334155") { loginForm() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        root.addView(bigBtn("Login (pehle se ID hai)", "#334155") { loginForm() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+        root.addView(bigBtn("❓ Istemal ka tareeqa (Guide)", "#334155") { callGuide() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    // ============================================================== user guide (Roman Urdu)
+    private fun callGuide() {
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(18), dp(18), dp(18), dp(28)) }
+        root.addView(tv("📞 SK Call — Istemal ka tareeqa", 22f, bold = true))
+        root.addView(bigBtn("← Wapis", "#334155") { if (acct.isLoggedIn()) listScreen() else accountGate() },
+            LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(10); bottomMargin = dp(6) })
+        fun sec(h: String, b: String) {
+            root.addView(tv(h, 17f, Color.parseColor("#93c5fd"), bold = true).apply { setPadding(0, dp(16), 0, dp(4)) })
+            root.addView(tv(b, 14f, Color.parseColor("#e5e7eb")))
+        }
+        sec("1) SK ID banayein / Login",
+            "• Pehli dafa “Nayi SK ID banayein”. SK ID aap ki pasand ka username (jaise ali_khan) YA apna mobile number ho sakta hai — dono chalega aur har banday ki alag hoti hai.\n" +
+            "• Password rakhein (kam az kam 4). Yehi SK ID + password kisi bhi phone par login ke liye.\n" +
+            "• Nayi ID banane ke baad owner (admin) use activate karega, tab chalegi.")
+        sec("2) Call lene ke liye “Available for calls” on karein",
+            "• Upar wala switch on karein aur microphone ki ijazat de dein — tabhi aap ki ID par call aa sakti hai.")
+        sec("3) Contact add karein",
+            "• “Contact add karein” → us banday ki SK ID (username ya mobile number) likhein → naam de dein.")
+        sec("4) Call / Video / Message / Voice message",
+            "• Kisi contact par tap karein: Voice call, Video call, Message, ya “Voice message bhejein”.")
+        sec("5) Group call (2–8 bande ek saath)",
+            "• “Group call” → ek group ka naam + password (jo sab mil kar tay karein) → “Join”.\n" +
+            "• Baaki log bhi apne SK Call mein → Group call → wahi naam+password daal kar aa jayein. Sab ek dusre ko sunenge.\n" +
+            "• Mic mute, Speaker aur niklein ke buttons neeche hain.")
+        sec("6) Voice message (ek ya kai logon ko)",
+            "• Contact ke menu se “Voice message bhejein” → record karein → “Bhejein”. Banda offline bhi ho to bhi jab online aayega usay mil jayegi.\n" +
+            "• “Voice message (kai logon ko)” se ek baar record karke kai contacts ko bhej sakte hain.\n" +
+            "• Aane wali messages “Voice messages” screen mein — tap karke sunein, der tak daba kar delete.")
+        sec("7) Owner / Admin panel",
+            "• Sirf owner: profile (SK ID) par tap → “Admin panel” → admin key (pehli dafa jo daalein wahi set ho jati hai — yaad rakhein).\n" +
+            "• Users ki list dikhegi — jise chahein Activate ya Block karein. Yehi control SK Find par bhi lagta hai.")
+        sec("8) Privacy",
+            "• Har call, message, group call aur voice note end-to-end encrypted hai — beech mein koi (relay bhi) nahi sun/parh sakta. Kuch bhi record ya save nahi hota.")
         setContentView(ScrollView(this).apply { addView(root) })
     }
 
