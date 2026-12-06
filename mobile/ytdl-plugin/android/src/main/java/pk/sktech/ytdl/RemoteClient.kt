@@ -78,6 +78,9 @@ class RemoteClient(private val ctx: Context) {
     // ---------- this phone's key ----------
     val identity: KeyPair by lazy { loadIdentity() ?: newIdentity() }
 
+    /** This phone's public key as the 130-hex uncompressed point that a contact pins (expectPub). */
+    fun myPubHex(): String = hex(encode(identity.public))
+
     private fun loadIdentity(): KeyPair? = try {
         val f = File(dir, "identity")
         val j = JSONObject(f.readText())
@@ -453,6 +456,16 @@ class RemoteClient(private val ctx: Context) {
         /** A separate 9-digit relay room for CALLS, so calls never collide with screen-control. */
         fun skIdCall(computerIdHex: String): String {
             val d = MessageDigest.getInstance("SHA-256").digest("SKR1-call".toByteArray(Charsets.US_ASCII) + hex(computerIdHex))
+            return "%09d".format(BigInteger(1, d.copyOf(8)).mod(BigInteger.valueOf(1_000_000_000L)).toLong())
+        }
+
+        /** Relay base over HTTPS (for SK Call account calls: /acct/<handle>). */
+        const val RELAY_HTTP = "https://sk-relay.skremote-9b181b.workers.dev"
+
+        /** The 9-digit CALL relay room for a person's chosen SK ID (handle). Everyone who knows the
+         *  handle lands in the same room; the channel itself is still end-to-end encrypted. */
+        fun callRoomFromHandle(handle: String): String {
+            val d = MessageDigest.getInstance("SHA-256").digest(("SKR1-callh\n" + handle.trim().lowercase()).toByteArray(Charsets.UTF_8))
             return "%09d".format(BigInteger(1, d.copyOf(8)).mod(BigInteger.valueOf(1_000_000_000L)).toLong())
         }
 

@@ -12,6 +12,8 @@
 const ID = /^[0-9]{9}$/; // the computer's SK ID (shown in its window)
 const KEY = /^[0-9a-f]{64}$/;
 const CH = /^[0-9a-f]{16}$/;
+const HANDLE = /^[a-z0-9_.]{3,24}$/; // a person's chosen SK Call ID (username), lower-cased
+const VERIFIER = /^[0-9a-f]{64}$/;
 
 export default {
   async fetch(req, env) {
@@ -19,6 +21,16 @@ export default {
     const parts = url.pathname.split("/").filter(Boolean);
     if (parts.length === 0 || parts[0] === "health") return new Response("SK relay ok");
     const [kind, id, ch] = parts;
+    // SK Call accounts: /acct/<handle>  (POST json {op:...}). The relay stores a password *verifier*
+    // (never the password), the owner's public key (public), and an end-to-end-encrypted contacts
+    // backup (only the owner's password can open it). This gives every person a unique SK ID and
+    // login from any phone, without the relay ever seeing anything private.
+    if (kind === "acct") {
+      if (req.method !== "POST") return new Response("POST only", { status: 405 });
+      const h = (id || "").toLowerCase();
+      if (!HANDLE.test(h)) return Response.json({ ok: false, reason: "badhandle" }, { status: 400 });
+      return env.ACCT.get(env.ACCT.idFromName(h)).fetch(req);
+    }
     if (!["h", "p", "a", "s", "g"].includes(kind) || !ID.test(id || "")) return new Response("Not found", { status: 404 });
     if (kind === "a" && !CH.test(ch || "")) return new Response("Not found", { status: 404 });
     if (kind !== "s" && req.headers.get("Upgrade") !== "websocket") return new Response("WebSocket only", { status: 426 });
@@ -128,5 +140,51 @@ export class Room {
       const tag = this.ctx.getTags(p).find((t) => t.startsWith("p:"));
       if (tag && !this.ctx.getWebSockets("a:" + tag.slice(2)).length) { try { p.close(4408, "computer did not answer"); } catch (e) {} }
     }
+  }
+}
+
+// One SK Call account (a person's chosen SK ID). Stores the password *verifier* (we keep only its
+// hash, so a dump of the relay still can't log in), the owner's current public key (public, so a
+// contact can pin it), an optional display name, and an end-to-end-encrypted contacts backup that
+// only the owner's password can open. The relay never sees the password or the plaintext contacts.
+export class Acct {
+  constructor(ctx) { this.ctx = ctx; }
+
+  async fetch(req) {
+    let body;
+    try { body = await req.json(); } catch (e) { return Response.json({ ok: false, reason: "badjson" }, { status: 400 }); }
+    const op = body && typeof body.op === "string" ? body.op : "";
+    const rec = await this.ctx.storage.get("rec"); // { vh, pub, name, enc } or undefined
+    const okV = (v) => VERIFIER.test(v || "");
+    const name = (typeof body.name === "string" ? body.name : "").slice(0, 60);
+    const pub = typeof body.pub === "string" && /^[0-9a-f]{130}$/.test(body.pub) ? body.pub : "";
+    const enc = typeof body.enc === "string" ? body.enc.slice(0, 200000) : "";
+
+    // public lookup — add a contact by their SK ID (no password); never returns the encrypted backup
+    if (op === "get") return Response.json({ ok: true, taken: !!rec, pub: rec ? rec.pub : "", name: rec ? rec.name : "" });
+
+    if (op === "claim") {
+      if (rec) return Response.json({ ok: false, taken: true });
+      if (!okV(body.verifier) || !pub) return Response.json({ ok: false, reason: "bad" }, { status: 400 });
+      await this.ctx.storage.put("rec", { vh: await sha256(body.verifier), pub, name, enc });
+      return Response.json({ ok: true });
+    }
+
+    if (op === "login") {
+      if (!rec) return Response.json({ ok: false, reason: "notfound" });
+      if (await sha256(body.verifier || "") !== rec.vh) return Response.json({ ok: false, reason: "badpass" });
+      return Response.json({ ok: true, enc: rec.enc || "", name: rec.name || "", pub: rec.pub || "" });
+    }
+
+    // owner-only updates (publish a new public key on going online, rename, back up contacts)
+    if (op === "update") {
+      if (!rec) return Response.json({ ok: false, reason: "notfound" });
+      if (await sha256(body.verifier || "") !== rec.vh) return Response.json({ ok: false, reason: "badpass" });
+      const next = { vh: rec.vh, pub: pub || rec.pub, name: typeof body.name === "string" ? name : rec.name, enc: typeof body.enc === "string" ? enc : rec.enc };
+      await this.ctx.storage.put("rec", next);
+      return Response.json({ ok: true });
+    }
+
+    return Response.json({ ok: false, reason: "badop" }, { status: 400 });
   }
 }

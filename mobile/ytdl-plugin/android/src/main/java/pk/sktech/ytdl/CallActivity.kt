@@ -28,6 +28,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /**
@@ -37,6 +39,7 @@ import java.util.concurrent.Executors
  */
 class CallActivity : Activity(), CallUi {
     private val client by lazy { RemoteClient(this) }
+    private val acct by lazy { SkAccount(this) }
     private val mgr by lazy { CallManager.get(this) }
     private val main = Handler(Looper.getMainLooper())
     private val net = Executors.newSingleThreadExecutor()
@@ -72,76 +75,186 @@ class CallActivity : Activity(), CallUi {
     override fun onResume() { super.onResume(); mgr.ui = this }
     override fun onDestroy() { if (mgr.ui === this) mgr.ui = null; super.onDestroy() }
 
-    // ============================================================== contacts
+    data class Contact(val handle: String, val name: String, val pub: String)
+
+    // ============================================================== account gate
     private fun listScreen() {
+        if (!acct.isLoggedIn()) { accountGate(); return }
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
         root.addView(tv("📞 SK Call", 22f, bold = true))
-        root.addView(tv("Apne doosre phones ko call karein — voice aur message. End-to-end encrypted, kahin se bhi.", 13f, Color.LTGRAY).apply { setPadding(0, dp(4), 0, dp(10)) })
+        val who = acct.displayName().ifBlank { acct.handle() }
+        root.addView(card("🆔  Meri SK ID: ${acct.handle()}", "$who · tap: naam badlein / logout") { profileMenu() })
 
         val sw = Switch(this).apply {
             text = "  Available for calls (is phone par call aa sakein)"; setTextColor(Color.WHITE); textSize = 15f
             isChecked = CallService.isOnline(this@CallActivity)
             setOnCheckedChangeListener { _, on ->
-                if (on) { if (ensureMicPermission()) { ensurePassword(); CallService.goOnline(this@CallActivity); toast("Ab doosre phone aapko call kar sakte hain") } else isChecked = false }
-                else { CallService.goOffline(this@CallActivity); toast("Calls band") }
+                if (on) {
+                    if (ensureMicPermission()) {
+                        net.execute { acct.publishPub(client.myPubHex()) }
+                        CallService.goOnline(this@CallActivity); toast("Ab aap ki SK ID par call aa sakti hai")
+                    } else isChecked = false
+                } else { CallService.goOffline(this@CallActivity); toast("Calls band") }
             }
         }
-        root.addView(sw, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+        root.addView(sw, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
 
-        root.addView(tv("Mere phones", 16f, bold = true).apply { setPadding(0, dp(14), 0, dp(6)) })
-        val computers = client.computers()
-        if (computers.isEmpty()) {
-            root.addView(tv("Abhi koi phone add nahi.\n\nDoosre phone ko pehle 🖥 Remote tab se add/pair karein (SK ID + password). Wahi phone yahan call ke liye bhi aa jayega.", 14f, Color.LTGRAY).apply { setPadding(0, dp(8), 0, dp(8)) })
-        }
-        for (c in computers) {
-            root.addView(card("📱  ${c.name}", "SK ID " + RemoteClient.prettyId(RemoteClient.skId(c.id))) { contactMenu(c) })
-        }
+        root.addView(tv("Contacts", 16f, bold = true).apply { setPadding(0, dp(14), 0, dp(6)) })
+        root.addView(card("➕  Contact add karein", "Us banday ki SK ID likhein") { addContact() })
+        val contacts = loadContacts()
+        if (contacts.isEmpty())
+            root.addView(tv("Abhi koi contact nahi. Upar ‘Contact add karein’ se kisi ki SK ID add karein, phir call/message.", 13f, Color.LTGRAY).apply { setPadding(0, dp(8), 0, dp(8)) })
+        for (c in contacts) root.addView(card("👤  ${c.name.ifBlank { c.handle }}", "SK ID ${c.handle}") { contactMenu(c) })
+
         val sv = ScrollView(this).apply { addView(root) }
         setContentView(sv)
     }
 
-    private fun contactMenu(c: RemoteClient.Computer) {
-        dlg().setTitle(c.name)
-            .setItems(arrayOf("📞  Voice call", "🎥  Video call", "💬  Message")) { _, i ->
+    private fun accountGate() {
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(22), dp(40), dp(22), dp(22)) }
+        root.addView(tv("📞 SK Call", 26f, bold = true).apply { gravity = Gravity.CENTER })
+        root.addView(tv("Apni SK ID banayein — har banday ki alag, unique ID. Isi ID + password se kisi bhi phone par login. End-to-end encrypted.", 13f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(26)) })
+        root.addView(bigBtn("Nayi SK ID banayein", "#2563eb") { signupForm() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+        root.addView(bigBtn("Login (pehle se ID hai)", "#334155") { loginForm() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    private fun profileMenu() {
+        dlg().setTitle("SK ID: ${acct.handle()}")
+            .setItems(arrayOf("✏️  Naam badlein", "🚪  Logout")) { _, i ->
+                when (i) {
+                    0 -> ask("Aapka naam", false, "Jo doosron ko dikhe") { n -> if (n.isNotBlank()) net.execute { acct.setDisplayName(n.trim()); main.post { listScreen() } } }
+                    1 -> dlg().setTitle("Logout?").setMessage("Is phone se logout ho jayenge. Dobara isi SK ID + password se login kar sakte hain.")
+                        .setPositiveButton("Logout") { _, _ -> acct.logout(); CallService.goOffline(this); listScreen() }.setNegativeButton("Cancel", null).show()
+                }
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    // ============================================================== signup / login
+    private val handleRe = Regex("^[a-z0-9_.]{3,24}$")
+
+    private fun signupForm() {
+        val id = field("SK ID (username) — unique", false)
+        val nm = field("Aapka naam", false)
+        val pw = field("Password", true)
+        formDialog("Nayi SK ID", listOf(tvHint("Sirf chhote letters, numbers, _ ya . (3–24)"), id, nm, pw)) {
+            val h = id.text.toString().trim().lowercase()
+            val p = pw.text.toString()
+            if (!handleRe.matches(h)) { toast("SK ID theek nahi (sirf a–z, 0–9, _ . — 3 se 24 tak)"); return@formDialog }
+            if (p.length < 4) { toast("Password kam az kam 4 characters"); return@formDialog }
+            showBusy("SK ID bana rahe hain…")
+            net.execute {
+                val r = acct.signup(h, p, nm.text.toString().trim(), client.myPubHex(), loadContactsJson())
+                main.post {
+                    hideBusy()
+                    when {
+                        r.ok -> { toast("Ban gayi! Aapki SK ID: $h"); listScreen() }
+                        r.reason == "taken" -> toast("Yeh SK ID li ja chuki hai — koi doosri ID chunein")
+                        r.reason == "net" -> toast("Internet/relay se raabta nahi ho saka")
+                        else -> toast("Nahi ban saki (${r.reason})")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun loginForm() {
+        val id = field("SK ID", false)
+        val pw = field("Password", true)
+        formDialog("Login", listOf(id, pw)) {
+            val h = id.text.toString().trim().lowercase()
+            val p = pw.text.toString()
+            if (!handleRe.matches(h) || p.isEmpty()) { toast("SK ID aur password likhein"); return@formDialog }
+            showBusy("Login ho raha hai…")
+            net.execute {
+                val r = acct.login(h, p)
+                main.post {
+                    hideBusy()
+                    when {
+                        r.ok -> {
+                            if (r.enc.isNotEmpty()) getSharedPreferences("sk_call_contacts", Context.MODE_PRIVATE).edit().putString("list", r.enc).apply()
+                            toast("Login ho gaya"); listScreen()
+                        }
+                        r.reason == "badpass" -> toast("SK ID ya password galat")
+                        r.reason == "notfound" -> toast("Yeh SK ID maujood nahi — pehle banayein")
+                        else -> toast("Login nahi hua (${r.reason})")
+                    }
+                }
+            }
+        }
+    }
+
+    // ============================================================== contacts
+    private fun addContact() {
+        ask("Contact ki SK ID", false, "Jaise: office_ali") { raw ->
+            val h = raw.trim().lowercase()
+            if (!handleRe.matches(h)) { toast("SK ID theek nahi"); return@ask }
+            if (h == acct.handle()) { toast("Ye to aap ki apni ID hai"); return@ask }
+            showBusy("Dhoond rahe hain…")
+            net.execute {
+                val found = acct.lookup(h)
+                main.post {
+                    hideBusy()
+                    if (found == null) { toast("Yeh SK ID abhi maujood nahi (us banday ne banai/online hui ho)"); return@post }
+                    ask("Naam (optional)", false, "Is contact ka naam") { nm ->
+                        val list = loadContacts().filter { it.handle != h }.toMutableList()
+                        list.add(Contact(h, nm.trim().ifBlank { found.name.ifBlank { h } }, found.pub))
+                        saveContacts(list)
+                        toast("Contact add ho gaya"); listScreen()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun contactMenu(c: Contact) {
+        dlg().setTitle(c.name.ifBlank { c.handle })
+            .setItems(arrayOf("📞  Voice call", "🎥  Video call", "💬  Message", "🗑  Remove")) { _, i ->
                 when (i) {
                     0 -> { pendingVideo = false; startCall(c) }
                     1 -> { pendingVideo = true; startCall(c) }
-                    2 -> { pendingVideo = false; startCall(c) }   // chat opens inside the call screen
+                    2 -> { pendingVideo = false; startCall(c) }
+                    3 -> { saveContacts(loadContacts().filter { it.handle != c.handle }); listScreen() }
                 }
             }.setNegativeButton("Cancel", null).show()
     }
 
     // ============================================================== dialling
-    private fun startCall(c: RemoteClient.Computer) {
+    private fun startCall(c: Contact) {
         if (!ensureMicPermission()) return
         if (mgr.inCall) { toast("Pehle se ek call chal rahi hai"); return }
-        showBusy("Calling ${c.name}…")
+        showBusy("Calling ${c.name.ifBlank { c.handle }}…")
         net.execute {
-            val local = RemoteClient.onLocalNetwork()
-            val hosts: List<String?> = (if (local) c.addrs.take(3) else emptyList()) + listOf(null)
+            // use the contact's CURRENT public key (whichever phone they're online with), then pin it
+            val pub = acct.lookup(c.handle)?.pub?.ifBlank { c.pub } ?: c.pub
             var last: String? = null
-            for (h in hosts) {
-                try {
-                    if (h == null) main.post { showBusy("Calling ${c.name} through the internet…") }
-                    val (conn, _) = if (h == null) client.connectRelay(RemoteClient.skIdCall(c.id), null, c.pub, intent = "call") { }
-                        else client.connect(h, RemoteClient.CALL_PORT, null, c.pub, connectMs = 2500, intent = "call") { }
-                    main.post { hideBusy(); mgr.ui = this; mgr.startOutgoing(this, wireOf(conn), c.name); callScreen() }
-                    return@execute
-                } catch (e: RemoteClient.RemoteError) {
-                    last = e.message
-                    if (e.code == "key") break
-                    if (e.code == "password") {
-                        main.post { hideBusy(); toast("${c.name} ko call ke liye pehli baar pair karna hai — Remote tab se pair karein") }
-                        return@execute
-                    }
-                } catch (e: Throwable) { last = e.message ?: e.javaClass.simpleName }
-            }
+            try {
+                val (conn, _) = client.connectRelay(RemoteClient.callRoomFromHandle(c.handle), null, pub, intent = "call") { }
+                main.post { hideBusy(); mgr.ui = this; mgr.startOutgoing(this, wireOf(conn), c.name.ifBlank { c.handle }); callScreen() }
+                return@execute
+            } catch (e: RemoteClient.RemoteError) { last = e.message } catch (e: Throwable) { last = e.message ?: e.javaClass.simpleName }
             main.post {
                 hideBusy()
-                dlg().setTitle("Call na ho saki").setMessage(last ?: "Woh phone call ke liye online nahi.\n\nUs phone par SK Call → “Available for calls” on karein.")
+                dlg().setTitle("Call na ho saki").setMessage(last ?: "Woh abhi call ke liye online nahi.\n\nUn ke phone par SK Call → “Available for calls” on hona chahiye.")
                     .setPositiveButton("Dobara") { _, _ -> startCall(c) }.setNegativeButton("Band karein", null).show()
             }
         }
+    }
+
+    // ---------- contact storage (encrypted backup via the account) ----------
+    private fun loadContacts(): MutableList<Contact> {
+        val out = mutableListOf<Contact>()
+        try {
+            val a = JSONArray(getSharedPreferences("sk_call_contacts", Context.MODE_PRIVATE).getString("list", "[]"))
+            for (i in 0 until a.length()) a.getJSONObject(i).let { out.add(Contact(it.getString("handle"), it.optString("name"), it.optString("pub"))) }
+        } catch (e: Exception) {}
+        return out
+    }
+    private fun loadContactsJson(): String = getSharedPreferences("sk_call_contacts", Context.MODE_PRIVATE).getString("list", "[]") ?: "[]"
+    private fun saveContacts(list: List<Contact>) {
+        val a = JSONArray(); list.forEach { a.put(JSONObject().put("handle", it.handle).put("name", it.name).put("pub", it.pub)) }
+        getSharedPreferences("sk_call_contacts", Context.MODE_PRIVATE).edit().putString("list", a.toString()).apply()
+        net.execute { acct.backupContacts(a.toString()) }
     }
 
     // ============================================================== incoming ring
@@ -378,6 +491,19 @@ class CallActivity : Activity(), CallUi {
         setPadding(dp(16), dp(14), dp(16), dp(14))
         addView(tv(title, 17f)); addView(tv(sub, 12f, Color.LTGRAY))
         setOnClickListener { onClick() }
+    }
+
+    private fun field(hint: String, password: Boolean) = EditText(this).apply {
+        this.hint = hint; setHintTextColor(Color.GRAY); setTextColor(Color.WHITE)
+        inputType = if (password) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT
+    }
+
+    private fun tvHint(s: String) = tv(s, 12f, Color.GRAY).apply { setPadding(0, 0, 0, dp(6)) }
+
+    private fun formDialog(title: String, views: List<View>, onOk: () -> Unit) {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
+        views.forEach { box.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) }) }
+        dlg().setTitle(title).setView(box).setPositiveButton("OK") { _, _ -> onOk() }.setNegativeButton("Cancel", null).show()
     }
 
     private fun ask(title: String, password: Boolean, hint: String, onOk: (String) -> Unit) {

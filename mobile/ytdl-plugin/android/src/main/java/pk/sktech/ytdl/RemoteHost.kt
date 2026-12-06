@@ -64,7 +64,9 @@ class RemoteHost(
 ) {
     private val client = RemoteClient(ctx)
     private val prefs = ctx.getSharedPreferences("sk_remote_host", Context.MODE_PRIVATE)
-    private fun room() = if (callMode) RemoteClient.skIdCall(hex(deviceId)) else skId()
+    // In call mode the room is the logged-in person's chosen SK ID (handle); this lets any of their
+    // own phones host it (the key below is derived from the account, so they all match at the relay).
+    private fun room() = if (callMode) (prefs.getString("call_room", null) ?: RemoteClient.skIdCall(hex(deviceId))) else skId()
     private val identity: KeyPair get() = client.identity
     private val deviceId: ByteArray get() = client.deviceId
     private val name = (Build.MANUFACTURER.replaceFirstChar { it.uppercase() } + " " + Build.MODEL).take(60)
@@ -89,7 +91,11 @@ class RemoteHost(
         val s = HashSet(prefs.getStringSet("paired", emptySet()) ?: emptySet()); s.add(pubHex)
         prefs.edit().putStringSet("paired", s).apply()
     }
-    private fun relayKey(): String = prefs.getString("relay_key", null) ?: run {
+    private fun relayKey(): String {
+        if (callMode) prefs.getString("call_key", null)?.let { return it }
+        return deviceRelayKey()
+    }
+    private fun deviceRelayKey(): String = prefs.getString("relay_key", null) ?: run {
         val k = hex(java.security.SecureRandom().generateSeed(32)); prefs.edit().putString("relay_key", k).apply(); k
     }
 
@@ -206,17 +212,22 @@ class RemoteHost(
             if (!wantsCall && svc == null) { ch.sendJson(JSONObject().put("t", "err").put("msg", "This phone is set up for calls, not screen control.")); return }
             val enabledKey = if (callMode) "call_online" else "enabled"
             if (!prefs.getBoolean(enabledKey, false)) { ch.sendJson(JSONObject().put("t", "err").put("msg", if (callMode) "Calls are turned off on this phone." else "Remote is turned off on this phone.")); return }
-            val pubHex = hex(vStatic)
-            if (!paired(pubHex)) {
-                if (!hasPassword()) { ch.sendJson(JSONObject().put("t", "err").put("msg", "Set a remote password on this phone first (Remote → Let another phone control this one → Set password).")); return }
-                if (System.currentTimeMillis() < lockedUntil) { ch.sendJson(JSONObject().put("t", "err").put("msg", "Too many wrong passwords. Try again later.")); return }
-                val pw = hello.optString("pw")
-                if (!checkPassword(pw)) {
-                    fails++; if (fails >= 5) { fails = 0; lockedUntil = System.currentTimeMillis() + 300_000 }
-                    ch.sendJson(JSONObject().put("t", "err").put("msg", "Wrong password.").put("code", "password")); return
+            // Screen control is pair-/password-gated. SK Call is NOT: a caller only needs to be in
+            // your contacts (they pin your published public key, so they reach the real you), and you
+            // still Accept or Decline every incoming call on screen. No private password to share.
+            if (!callMode) {
+                val pubHex = hex(vStatic)
+                if (!paired(pubHex)) {
+                    if (!hasPassword()) { ch.sendJson(JSONObject().put("t", "err").put("msg", "Set a remote password on this phone first (Remote → Let another phone control this one → Set password).")); return }
+                    if (System.currentTimeMillis() < lockedUntil) { ch.sendJson(JSONObject().put("t", "err").put("msg", "Too many wrong passwords. Try again later.")); return }
+                    val pw = hello.optString("pw")
+                    if (!checkPassword(pw)) {
+                        fails++; if (fails >= 5) { fails = 0; lockedUntil = System.currentTimeMillis() + 300_000 }
+                        ch.sendJson(JSONObject().put("t", "err").put("msg", "Wrong password.").put("code", "password")); return
+                    }
+                    fails = 0
+                    addPaired(pubHex)
                 }
-                fails = 0
-                addPaired(pubHex)
             }
             link.timeout = 0
             ch.sendJson(JSONObject().put("t", "ok").put("name", name).put("id", hex(deviceId))
