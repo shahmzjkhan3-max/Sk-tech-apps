@@ -143,7 +143,7 @@ class CallActivity : Activity(), CallUi {
         for (c in contacts) root.addView(chatRow(c.name.ifBlank { c.handle }, "SK ID ${c.handle}") { contactMenu(c) })
 
         // fixed green top bar + scrolling content + a WhatsApp-style green FAB for a new contact
-        val sv = ScrollView(this).apply { addView(root); layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, 0, 1f) }
+        val sv = ScrollView(this).apply { addView(root); layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f) }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A"))
             addView(topBar("SK Call"))
