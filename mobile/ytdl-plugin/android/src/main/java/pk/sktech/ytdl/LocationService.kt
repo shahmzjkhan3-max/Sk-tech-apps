@@ -23,23 +23,37 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * SK Find Me: shares THIS phone's live location with the family group and receives everyone else's,
- * all end-to-end encrypted (see SkLoc). Live, not polled — updates are pushed over a WebSocket, so
- * there is no refreshing and no stale "car parked 10 minutes ago". Consensual: it only shares while
- * the user turns "Share my location" on, and a permanent notification shows it is running.
+ * SK Find Me: shares THIS phone's live location and receives others', all end-to-end encrypted.
+ * Two ways to connect, which run side by side:
+ *
+ *  1) CONTACTS (the main way) — your SK Call contacts who are also on SK Find show up automatically.
+ *     For each contact we open a private two-person relay room whose name is derived from both SK IDs
+ *     (RemoteClient.pairLocRoom) and encrypt the location with a key both phones compute from their
+ *     identity keys (RemoteClient.pairKey, a static-static ECDH). The key never travels, and the relay
+ *     only ever forwards ciphertext — it cannot tell who is where. Tap a contact to see them.
+ *
+ *  2) FAMILY GROUP (optional) — a shared group name + password; everyone in it shares with the group.
+ *
+ * Live, not polled — updates are pushed over WebSockets. Consensual: it only shares while "Share my
+ * location" is on, and a permanent notification shows it is running.
  */
 class LocationService : Service(), LocationListener {
     private lateinit var lm: LocationManager
-    private var ws: WebSocket? = null
+    private var groupWs: WebSocket? = null
+    private val contactWs = ConcurrentHashMap<String, WebSocket>()   // contact handle -> socket
     private val main = Handler(Looper.getMainLooper())
     private var pinger: Runnable? = null
     private val http = OkHttpClient.Builder().dns(SkDns).pingInterval(20, TimeUnit.SECONDS).build()
-    private var myId = ""; private var myName = ""
+    private val client by lazy { RemoteClient(this) }
+    private var myId = ""; private var myName = ""; private var myHandle = ""
+    private data class Peer(val handle: String, val name: String, val pub: String)
+    @Volatile private var peers: List<Peer> = emptyList()
     @Volatile private var last: Location? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -49,12 +63,32 @@ class LocationService : Service(), LocationListener {
         if (intent?.action == STOP) { stopSelf(); return START_NOT_STICKY }
         startFg()
         LocBus.running = true
-        myId = RemoteClient.hex(RemoteClient(this).deviceId).take(16)
+        myId = RemoteClient.hex(client.deviceId).take(16)
+        myHandle = ctx().getSharedPreferences("sk_acct", Context.MODE_PRIVATE).getString("handle", "")?.trim()?.lowercase() ?: ""
         myName = prefs(this).getString("my_name", null) ?: (Build.MANUFACTURER.replaceFirstChar { it.uppercase() } + " " + Build.MODEL).take(40)
+        loadPeers()
         lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         startLocation()
-        connect()
+        connectGroup()
+        connectContacts()
         return START_STICKY
+    }
+
+    private fun ctx() = this
+
+    /** Load SK Call contacts (handle/name/pub) — only those with a public key can be located. */
+    private fun loadPeers() {
+        val out = mutableListOf<Peer>()
+        try {
+            val a = JSONArray(getSharedPreferences("sk_call_contacts", Context.MODE_PRIVATE).getString("list", "[]"))
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                val h = o.optString("handle").trim().lowercase()
+                val pub = o.optString("pub")
+                if (h.isNotBlank() && pub.isNotBlank() && h != myHandle) out.add(Peer(h, o.optString("name").ifBlank { h }, pub))
+            }
+        } catch (e: Exception) {}
+        peers = out
     }
 
     @SuppressLint("MissingPermission")
@@ -83,36 +117,35 @@ class LocationService : Service(), LocationListener {
         return if (e.isNotBlank() && pw.isNotBlank()) e to pw else null
     }
 
-    private fun connect() {
-        val (email, pw) = creds() ?: run { stopSelf(); return }
+    // ---------------------------------------------------------------- family group (optional)
+    private fun connectGroup() {
+        val (email, pw) = creds() ?: return
         val room = SkLoc.room(email, pw)
-        ws = http.newWebSocket(Request.Builder().url("${RemoteClient.RELAY_URL}/g/$room").build(), object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) { sendMine() }
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) { onPayload(bytes.toByteArray()) }
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { reconnect() }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { reconnect() }
+        groupWs = http.newWebSocket(Request.Builder().url("${RemoteClient.RELAY_URL}/g/$room").build(), object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) { sendMineToGroup() }
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) { onGroupPayload(bytes.toByteArray()) }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { reconnectGroup() }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { reconnectGroup() }
         })
     }
 
-    private fun reconnect() {
+    private fun reconnectGroup() {
         if (!LocBus.running) return
-        ws = null
-        main.postDelayed({ if (LocBus.running && ws == null) connect() }, 3000)
+        groupWs = null
+        main.postDelayed({ if (LocBus.running && groupWs == null && creds() != null) connectGroup() }, 3000)
     }
 
-    private fun sendMine() {
+    private fun sendMineToGroup() {
         if (!isSharing(this)) return
         val loc = last ?: return
         val (email, pw) = creds() ?: return
         val j = JSONObject().put("id", myId).put("name", myName)
             .put("lat", loc.latitude).put("lon", loc.longitude).put("acc", loc.accuracy.toDouble())
             .put("ts", System.currentTimeMillis())
-        try { ws?.send(SkLoc.seal(email, pw, j.toString().toByteArray(Charsets.UTF_8)).toByteString()) } catch (e: Exception) {}
-        // show ourselves on our own map too
-        LocBus.update(LocBus.Member(myId, myName, loc.latitude, loc.longitude, loc.accuracy.toDouble(), System.currentTimeMillis(), true))
+        try { groupWs?.send(SkLoc.seal(email, pw, j.toString().toByteArray(Charsets.UTF_8)).toByteString()) } catch (e: Exception) {}
     }
 
-    private fun onPayload(data: ByteArray) {
+    private fun onGroupPayload(data: ByteArray) {
         val (email, pw) = creds() ?: return
         val plain = SkLoc.open(email, pw, data) ?: return
         try {
@@ -121,6 +154,63 @@ class LocationService : Service(), LocationListener {
             LocBus.update(LocBus.Member(id, j.optString("name", "Device"),
                 j.optDouble("lat"), j.optDouble("lon"), j.optDouble("acc"), j.optLong("ts"), false))
         } catch (e: Exception) {}
+    }
+
+    // ---------------------------------------------------------------- contacts (per-contact E2E)
+    private fun connectContacts() {
+        if (myHandle.isBlank()) return
+        for (p in peers) {
+            if (contactWs.containsKey(p.handle)) continue
+            openContact(p)
+        }
+    }
+
+    private fun openContact(p: Peer) {
+        val room = RemoteClient.pairLocRoom(myHandle, p.handle)
+        val ws = http.newWebSocket(Request.Builder().url("${RemoteClient.RELAY_URL}/g/$room").build(), object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) { sendMineToContact(p) }
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) { onContactPayload(p, bytes.toByteArray()) }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { reconnectContact(p) }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { reconnectContact(p) }
+        })
+        contactWs[p.handle] = ws
+    }
+
+    private fun reconnectContact(p: Peer) {
+        if (!LocBus.running) return
+        contactWs.remove(p.handle)
+        main.postDelayed({ if (LocBus.running && !contactWs.containsKey(p.handle) && peers.any { it.handle == p.handle }) openContact(p) }, 3000)
+    }
+
+    private fun sendMineToContact(p: Peer) {
+        if (!isSharing(this)) return
+        val loc = last ?: return
+        val j = JSONObject().put("from", myHandle).put("name", myName)
+            .put("lat", loc.latitude).put("lon", loc.longitude).put("acc", loc.accuracy.toDouble())
+            .put("ts", System.currentTimeMillis())
+        val sealed = client.sealPair(p.pub, j.toString().toByteArray(Charsets.UTF_8)) ?: return
+        try { contactWs[p.handle]?.send(sealed.toByteString()) } catch (e: Exception) {}
+    }
+
+    private fun onContactPayload(p: Peer, data: ByteArray) {
+        val plain = client.openPair(p.pub, data) ?: return   // not ours / corrupt
+        try {
+            val j = JSONObject(String(plain, Charsets.UTF_8))
+            if (j.optString("from").trim().lowercase() == myHandle) return   // our own echo
+            // key the member on the contact handle so the name stays stable (fall back to contact's saved name)
+            LocBus.update(LocBus.Member("ct:${p.handle}", p.name.ifBlank { j.optString("name", p.handle) },
+                j.optDouble("lat"), j.optDouble("lon"), j.optDouble("acc"), j.optLong("ts"), false))
+        } catch (e: Exception) {}
+    }
+
+    // ---------------------------------------------------------------- shared
+    private fun sendMine() {
+        sendMineToGroup()
+        for (p in peers) sendMineToContact(p)
+        // show ourselves on our own map too
+        val loc = last ?: return
+        if (isSharing(this))
+            LocBus.update(LocBus.Member(myId, myName, loc.latitude, loc.longitude, loc.accuracy.toDouble(), System.currentTimeMillis(), true))
     }
 
     private fun startFg() {
@@ -138,7 +228,7 @@ class LocationService : Service(), LocationListener {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this)
         return b.setContentTitle("SK Find Me")
-            .setContentText(if (isSharing(this)) "Sharing your location with your family group" else "Watching your family group")
+            .setContentText(if (isSharing(this)) "Aapki location share ho rahi hai" else "Watching your contacts & group")
             .setSmallIcon(android.R.drawable.ic_menu_mylocation).setOngoing(true).setContentIntent(open).build()
     }
 
@@ -146,7 +236,9 @@ class LocationService : Service(), LocationListener {
         LocBus.running = false
         pinger?.let { main.removeCallbacks(it) }
         try { lm.removeUpdates(this) } catch (e: Exception) {}
-        try { ws?.close(1000, null) } catch (e: Exception) {}
+        try { groupWs?.close(1000, null) } catch (e: Exception) {}
+        for (ws in contactWs.values) try { ws.close(1000, null) } catch (e: Exception) {}
+        contactWs.clear()
         super.onDestroy()
     }
 

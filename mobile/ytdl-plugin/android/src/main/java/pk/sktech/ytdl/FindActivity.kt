@@ -86,7 +86,10 @@ class FindActivity : Activity() {
 
     private fun route() {
         if (!acct.isLoggedIn()) { accountGate(); return }
-        if (!LocationService.isConfigured(this)) groupSetup() else mapScreen()
+        // One SK ID powers everything: your SK Call contacts show up automatically. The family group
+        // is now optional (set it from ⚙ if you want a shared circle), so go straight to the map.
+        LocationService.prefs(this).edit().putString("my_name", acct.displayName().ifBlank { acct.handle() }).apply()
+        mapScreen()
         net.execute { if (!acct.myActive()) main.post { lockedScreen("Aapka account owner ne block kar diya hai. Owner se baat karein.") } }
     }
 
@@ -136,7 +139,11 @@ class FindActivity : Activity() {
                 main.post {
                     hideBusy()
                     when {
-                        r.ok -> if (r.active) route() else lockedScreen("Yeh SK ID owner ne block kar di hai. Owner se baat karein.")
+                        r.ok -> {
+                            // bring the SK Call contacts across so they can appear on the Find map
+                            if (r.enc.isNotEmpty()) getSharedPreferences("sk_call_contacts", Context.MODE_PRIVATE).edit().putString("list", r.enc).apply()
+                            if (r.active) route() else lockedScreen("Yeh SK ID owner ne block kar di hai. Owner se baat karein.")
+                        }
                         r.reason == "badpass" -> toast("SK ID ya password galat")
                         r.reason == "notfound" -> toast("Yeh SK ID maujood nahi — pehle banayein")
                         else -> toast("Login nahi hua (${r.reason})")
@@ -302,9 +309,13 @@ class FindActivity : Activity() {
             "• Upar “Sharing: On/Off” se apni location share on/off karein.\n" +
             "• Pehli dafa location ki ijazat (hamesha/allow) de dein taake background mein bhi chale.\n" +
             "• Off rakhein to aap doosron ko dekh sakte hain magar aap ki location nahi jati (consent).")
-        sec("4) Map",
-            "• Sab family members map par nazar aayenge — kis ne kitni der pehle update kiya woh bhi.\n" +
-            "• Kisi member par tap karke us par zoom.")
+        sec("4) Contacts khud aa jayenge",
+            "• Aapke SK Call contacts jo SK Find par bhi Sharing on karte hain, map par khud nazar aayenge.\n" +
+            "• Family group banane ki zaroorat nahi — bas dono taraf ek dusre ko SK Call mein contact add kiya ho.\n" +
+            "• Jis contact par tap karein, us ki location map par zoom ho jayegi. Location end-to-end encrypted — sirf aap dono parh sakte hain.")
+        sec("5) Map",
+            "• Sab members (contacts + family group) map par nazar aayenge — kis ne kitni der pehle update kiya woh bhi.\n" +
+            "• Kisi member par tap karke us par zoom; long-press se sirf usi ki location (single) dekhein.")
         sec("5) Owner / Admin panel",
             "• ⚙ → Admin panel (sirf owner) → admin key. Users Activate/Block kar sakte hain.\n" +
             "• Yehi list SK Call par bhi lagti hai — ek hi control dono apps ke liye.")
@@ -320,7 +331,7 @@ class FindActivity : Activity() {
         web?.evaluateJavascript("setMembers(${arr});", null)
         val list = listView ?: return
         list.removeAllViews()
-        if (members.isEmpty()) { list.addView(tv("Abhi koi device nahi. Doosre phone par bhi yahi family group name+password daalein aur Sharing on karein.", 13f, Color.LTGRAY)); return }
+        if (members.isEmpty()) { list.addView(tv("Abhi kisi ki location nahi aayi. Aapke SK Call contacts yahan khud aa jayenge jab wo SK Find par Sharing on karenge. (Ya ⚙ se family group banayein.)", 13f, Color.LTGRAY)); return }
         // "show whole group" reset — handy after viewing one person's single location
         list.addView(tv("👥 Sab (poora group) dekhein", 14f, Color.parseColor("#93c5fd")).apply {
             setPadding(dp(8), dp(6), dp(8), dp(6)); setOnClickListener { web?.evaluateJavascript("showAll();", null); toast("Poora group") }

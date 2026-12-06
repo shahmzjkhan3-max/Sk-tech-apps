@@ -111,6 +111,40 @@ class RemoteClient(private val ctx: Context) {
         }
     } catch (e: Exception) { null }
 
+    /**
+     * A stable, secret AES key shared with one contact, derived from a static-static ECDH of our two
+     * identity keys (our private × their public). Both phones compute the SAME key (ECDH is symmetric),
+     * so it never has to travel over the wire — only each side's public key (already in the contact
+     * list) is needed. Used to encrypt per-contact location so the relay only ever sees ciphertext.
+     * Null if the contact's public key is missing/bad.
+     */
+    fun pairKey(contactPubHex: String): ByteArray? = try {
+        if (contactPubHex.isBlank()) null else {
+            val params = (identity.public as ECPublicKey).params
+            val cpub = decode(hex(contactPubHex), params)
+            MessageDigest.getInstance("SHA-256").digest(dh(identity.private, cpub) + "SKR1-locpair".toByteArray())
+        }
+    } catch (e: Exception) { null }
+
+    /** Encrypt bytes for a contact with the shared pair key. nonce(12) + AES-GCM. Null if no key. */
+    fun sealPair(contactPubHex: String, plain: ByteArray): ByteArray? = try {
+        val k = pairKey(contactPubHex) ?: return null
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(k, "AES"), GCMParameterSpec(128, iv))
+        iv + c.doFinal(plain)
+    } catch (e: Exception) { null }
+
+    /** Open bytes sealed with sealPair() from the same contact. Null if not ours / corrupt. */
+    fun openPair(contactPubHex: String, data: ByteArray): ByteArray? = try {
+        val k = pairKey(contactPubHex) ?: return null
+        if (data.size < 12 + 16) null else {
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, SecretKeySpec(k, "AES"), GCMParameterSpec(128, data, 0, 12))
+            c.doFinal(data, 12, data.size - 12)
+        }
+    } catch (e: Exception) { null }
+
     private fun loadIdentity(): KeyPair? = try {
         val f = File(dir, "identity")
         val j = JSONObject(f.readText())
@@ -525,6 +559,18 @@ class RemoteClient(private val ctx: Context) {
         fun hex(s: String) = ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 
         private fun genKey(): KeyPair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+
+        /**
+         * A stable relay room shared by two SK IDs for per-contact location. Derived from the two
+         * handles (sorted, so both phones agree regardless of who is who) — no secret here, the room
+         * name only tells the relay where to forward; the location inside is encrypted with pairKey.
+         */
+        fun pairLocRoom(a: String, b: String): String {
+            val pair = listOf(a.trim().lowercase(), b.trim().lowercase()).sorted()
+            val d = MessageDigest.getInstance("SHA-256").digest(("SKR1-locroom\n${pair[0]}\n${pair[1]}").toByteArray(Charsets.UTF_8))
+            val n = BigInteger(1, d.copyOf(8)).mod(BigInteger.valueOf(1_000_000_000L)).toLong()
+            return "loc%09d".format(n)
+        }
 
         /** 65-byte uncompressed point, as Python's X962 UncompressedPoint. */
         private fun encode(k: PublicKey): ByteArray {
