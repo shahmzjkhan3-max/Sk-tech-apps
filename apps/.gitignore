@@ -1,0 +1,10 @@
+# Build outputs
+**/build/
+**/.gradle/
+local.properties
+
+# Shared Kotlin is copied in from mobile/ytdl-plugin at build time (CI), not committed here
+*/app/src/main/java/pk/sktech/ytdl/
+
+# Launcher icons are generated at build time by tools/genicons.py
+*/app/src/main/res/mipmap-*/
