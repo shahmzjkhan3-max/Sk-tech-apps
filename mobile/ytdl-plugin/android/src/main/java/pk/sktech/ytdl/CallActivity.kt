@@ -41,6 +41,8 @@ class CallActivity : Activity(), CallUi {
     private val client by lazy { RemoteClient(this) }
     private val acct by lazy { SkAccount(this) }
     private val mgr by lazy { CallManager.get(this) }
+    private val gc by lazy { GroupCall.get() }
+    private var gcList: LinearLayout? = null
     private val main = Handler(Looper.getMainLooper())
     private val net = Executors.newSingleThreadExecutor()
     private val prefs by lazy { getSharedPreferences("sk_remote_host", Context.MODE_PRIVATE) }
@@ -99,6 +101,8 @@ class CallActivity : Activity(), CallUi {
         }
         root.addView(sw, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
 
+        root.addView(card("👥  Group call (2–8 bande ek saath)", if (gc.inGroup) "Jaari: ${gc.groupName} — tap karke khole" else "Ek group code se sab milkar baat karein") { groupCallScreen() })
+
         root.addView(tv("Contacts", 16f, bold = true).apply { setPadding(0, dp(14), 0, dp(6)) })
         root.addView(card("➕  Contact add karein", "Us banday ki SK ID likhein") { addContact() })
         val contacts = loadContacts()
@@ -110,6 +114,66 @@ class CallActivity : Activity(), CallUi {
         setContentView(sv)
         // admin may have blocked this account (or not activated it yet) — check quietly in the background
         net.execute { if (!acct.myActive()) main.post { lockedScreen("Aapka account abhi active nahi (owner ne pending/block rakha hai). Owner se activate karwayein.") } }
+    }
+
+    // ============================================================== group call
+    private fun groupCallScreen() {
+        if (!gc.inGroup) { groupJoinForm(); return }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
+        root.addView(tv("👥 Group call", 22f, bold = true))
+        root.addView(tv("Group: ${gc.groupName}", 15f, Color.parseColor("#93c5fd")).apply { setPadding(0, dp(4), 0, dp(2)) })
+        root.addView(tv("Isi group ka naam + password doosre logon ko bhejein — woh SK Call → Group call mein wahi daal kar aa jayenge (2–8 tak). Sab ek dusre ko sun sakte hain. End-to-end encrypted.", 12f, Color.LTGRAY).apply { setPadding(0, 0, 0, dp(12)) })
+
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        gcList = list
+        root.addView(list)
+
+        val mute = Switch(this).apply {
+            text = "  Apna mic band (mute)"; setTextColor(Color.WHITE); textSize = 15f; isChecked = gc.isMuted
+            setOnCheckedChangeListener { _, on -> gc.setMuted(on) }
+        }
+        root.addView(mute, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+        val spk = Switch(this).apply {
+            text = "  Speaker (loud)"; setTextColor(Color.WHITE); textSize = 15f; isChecked = true
+            setOnCheckedChangeListener { _, on -> gc.setSpeaker(this@CallActivity, on) }
+        }
+        root.addView(spk, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        root.addView(bigBtn("📴 Group call se niklein", "#dc2626") { gc.ui = null; gc.leave(this); listScreen() },
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(16) })
+        root.addView(bigBtn("← Wapis (call jaari rahegi)", "#334155") { listScreen() },
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+
+        setContentView(ScrollView(this).apply { addView(root) })
+        gc.ui = object : GroupCall.Ui {
+            override fun onMembers(l: List<GroupCall.Member>) { main.post { renderGroup(l) } }
+            override fun onJoined() {}
+            override fun onLeft() { main.post { if (gcList != null) listScreen() } }
+        }
+        renderGroup(emptyList())
+    }
+
+    private fun renderGroup(members: List<GroupCall.Member>) {
+        val list = gcList ?: return
+        list.removeAllViews()
+        list.addView(tv("Members (${members.size})", 16f, bold = true).apply { setPadding(0, 0, 0, dp(6)) })
+        if (members.isEmpty()) list.addView(tv("Judne ka intezaar… doosre log group code daal kar aayenge.", 13f, Color.LTGRAY))
+        for (m in members) {
+            val talk = if (m.talking) "🎙️" else "👤"
+            list.addView(card("$talk  ${m.name}", "") {})
+        }
+    }
+
+    private fun groupJoinForm() {
+        if (!ensureMicPermission()) { toast("Group call ke liye microphone permission chahiye"); return }
+        val nm = field("Group ka naam (e.g. ghar-wale)", false)
+        val pw = field("Group password (sab same rakhein)", true)
+        formDialog("Group call", listOf(tvHint("Jo bhi yehi naam + password daalega woh is call mein shaamil ho jayega (2–8 tak)."), nm, pw)) {
+            val n = nm.text.toString().trim(); val p = pw.text.toString()
+            if (n.length < 2 || p.length < 4) { toast("Group ka naam aur kam az kam 4 character ka password daalein"); return@formDialog }
+            gc.join(this, n, p, acct.displayName().ifBlank { acct.handle() })
+            groupCallScreen()
+        }
     }
 
     private fun accountGate() {

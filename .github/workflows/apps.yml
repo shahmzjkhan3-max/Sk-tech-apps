@@ -80,7 +80,7 @@ jobs:
           VERSION_CODE: ${{ github.run_number }}
         run: |
           DST=apps/sk-call/app/src/main/java/pk/sktech/ytdl; mkdir -p "$DST"
-          for f in RemoteClient RemoteHost RemoteHostService RemoteInputService CameraCapture CallManager CallService CallActivity SkAccount; do cp "$SRC/$f.kt" "$DST/"; done
+          for f in RemoteClient RemoteHost RemoteHostService RemoteInputService CameraCapture CallManager CallService CallActivity GroupCall SkAccount; do cp "$SRC/$f.kt" "$DST/"; done
           python3 tools/genicons.py call apps/sk-call/app/src/main/res
           rm -f apps/sk-call/app/src/main/res/ic_launcher_store.png
           cd apps/sk-call
