@@ -80,10 +80,10 @@ class CallActivity : Activity(), CallUi {
     // ---------- app lock (WhatsApp-style) ----------
     private var prompting = false
     private fun showLocked() {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(24), dp(24), dp(24), dp(24)) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(24), dp(24), dp(24), dp(24)) }
         root.addView(tv("🔒 SK Call", 24f, bold = true).apply { gravity = Gravity.CENTER })
         root.addView(tv("Kholne ke liye phone ka lock / fingerprint", 14f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(20)) })
-        root.addView(bigBtn("🔓 Unlock", "#2563eb") { promptLock() })
+        root.addView(bigBtn("🔓 Unlock", "#00A884") { promptLock() })
         setContentView(ScrollView(this).apply { addView(root) })
         promptLock()
     }
@@ -112,10 +112,9 @@ class CallActivity : Activity(), CallUi {
     // ============================================================== account gate
     private fun listScreen() {
         if (!acct.isLoggedIn()) { accountGate(); return }
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
-        root.addView(tv("📞 SK Call", 22f, bold = true))
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(14), dp(8), dp(14), dp(16)) }
         val who = acct.displayName().ifBlank { acct.handle() }
-        root.addView(card("🆔  Meri SK ID: ${acct.handle()}", "$who · tap: naam badlein / logout") { profileMenu() })
+        root.addView(chatRow(who, "Meri SK ID: ${acct.handle()}  ·  tap: naam / logout") { profileMenu() })
 
         val sw = Switch(this).apply {
             text = "  Available for calls (is phone par call aa sakein)"; setTextColor(Color.WHITE); textSize = 15f
@@ -136,16 +135,32 @@ class CallActivity : Activity(), CallUi {
         root.addView(card("🎤  Voice messages" + if (unread > 0) "  ($unread nayi)" else "", "Sunein · ek ya kai logon ko bhejein") { voiceInbox() })
         root.addView(card("❓  Istemal ka tareeqa (Guide)", "Sab kuch kaise chalana hai — Roman Urdu") { callGuide() })
 
-        root.addView(tv("Contacts", 16f, bold = true).apply { setPadding(0, dp(14), 0, dp(6)) })
-        root.addView(card("🎤  Voice message (kai logon ko)", "Ek baar record karke kai contacts ko bhejein") { voiceToMany() })
-        root.addView(card("➕  Contact add karein", "Us banday ki SK ID likhein") { addContact() })
+        root.addView(tv("Contacts", 15f, waGreen(), bold = true).apply { setPadding(dp(4), dp(16), 0, dp(6)) })
+        root.addView(chatRow("Voice broadcast", "🎤 Kai logon ko — ek baar record, sab ko bhejein") { voiceToMany() })
         val contacts = loadContacts()
         if (contacts.isEmpty())
-            root.addView(tv("Abhi koi contact nahi. Upar ‘Contact add karein’ se kisi ki SK ID add karein, phir call/message.", 13f, Color.LTGRAY).apply { setPadding(0, dp(8), 0, dp(8)) })
-        for (c in contacts) root.addView(card("👤  ${c.name.ifBlank { c.handle }}", "SK ID ${c.handle}") { contactMenu(c) })
+            root.addView(tv("Abhi koi contact nahi. Neeche hare button se kisi ki SK ID add karein, phir call/message.", 13f, waSub()).apply { setPadding(dp(4), dp(8), 0, dp(8)) })
+        for (c in contacts) root.addView(chatRow(c.name.ifBlank { c.handle }, "SK ID ${c.handle}") { contactMenu(c) })
 
-        val sv = ScrollView(this).apply { addView(root) }
-        setContentView(sv)
+        // fixed green top bar + scrolling content + a WhatsApp-style green FAB for a new contact
+        val sv = ScrollView(this).apply { addView(root); layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, 0, 1f) }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A"))
+            addView(topBar("SK Call"))
+            addView(sv)
+        }
+        val fab = TextView(this).apply {
+            text = "＋"; textSize = 28f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(waGreen()) }
+            setOnClickListener { addContact() }
+        }
+        val frame = FrameLayout(this).apply {
+            addView(col, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(fab, FrameLayout.LayoutParams(dp(60), dp(60)).apply {
+                gravity = Gravity.BOTTOM or Gravity.END; setMargins(0, 0, dp(20), dp(24))
+            })
+        }
+        setContentView(frame)
         // admin may have blocked this account (or not activated it yet) — check quietly in the background
         net.execute { if (!acct.myActive()) main.post { lockedScreen("Aapka account abhi active nahi (owner ne pending/block rakha hai). Owner se activate karwayein.") } }
         // pull any voice messages waiting in the relay mailbox (offline-safe delivery)
@@ -155,7 +170,7 @@ class CallActivity : Activity(), CallUi {
     // ============================================================== group call
     private fun groupCallScreen() {
         if (!gc.inGroup) { groupJoinForm(); return }
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
         root.addView(tv("👥 Group call", 22f, bold = true))
         root.addView(tv("Group: ${gc.groupName}", 15f, Color.parseColor("#93c5fd")).apply { setPadding(0, dp(4), 0, dp(2)) })
         root.addView(tv("Isi group ka naam + password doosre logon ko bhejein — woh SK Call → Group call mein wahi daal kar aa jayenge (2–8 tak). Sab ek dusre ko sun sakte hain. End-to-end encrypted.", 12f, Color.LTGRAY).apply { setPadding(0, 0, 0, dp(12)) })
@@ -177,7 +192,7 @@ class CallActivity : Activity(), CallUi {
 
         root.addView(bigBtn("📴 Group call se niklein", "#dc2626") { gc.ui = null; gc.leave(this); listScreen() },
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(16) })
-        root.addView(bigBtn("← Wapis (call jaari rahegi)", "#334155") { listScreen() },
+        root.addView(bigBtn("← Wapis (call jaari rahegi)", "#1F2C34") { listScreen() },
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
 
         setContentView(ScrollView(this).apply { addView(root) })
@@ -213,20 +228,20 @@ class CallActivity : Activity(), CallUi {
     }
 
     private fun accountGate() {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(22), dp(40), dp(22), dp(22)) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(22), dp(40), dp(22), dp(22)) }
         root.addView(tv("📞 SK Call", 26f, bold = true).apply { gravity = Gravity.CENTER })
         root.addView(tv("Apni SK ID banayein — har banday ki alag, unique ID. Isi ID + password se kisi bhi phone par login. End-to-end encrypted.", 13f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(26)) })
-        root.addView(bigBtn("Nayi SK ID banayein", "#2563eb") { signupForm() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
-        root.addView(bigBtn("Login (pehle se ID hai)", "#334155") { loginForm() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
-        root.addView(bigBtn("❓ Istemal ka tareeqa (Guide)", "#334155") { callGuide() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        root.addView(bigBtn("Nayi SK ID banayein", "#00A884") { signupForm() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+        root.addView(bigBtn("Login (pehle se ID hai)", "#1F2C34") { loginForm() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+        root.addView(bigBtn("❓ Istemal ka tareeqa (Guide)", "#1F2C34") { callGuide() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         setContentView(ScrollView(this).apply { addView(root) })
     }
 
     // ============================================================== user guide (Roman Urdu)
     private fun callGuide() {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(18), dp(18), dp(18), dp(28)) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(18), dp(18), dp(18), dp(28)) }
         root.addView(tv("📞 SK Call — Istemal ka tareeqa", 22f, bold = true))
-        root.addView(bigBtn("← Wapis", "#334155") { if (acct.isLoggedIn()) listScreen() else accountGate() },
+        root.addView(bigBtn("← Wapis", "#1F2C34") { if (acct.isLoggedIn()) listScreen() else accountGate() },
             LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(10); bottomMargin = dp(6) })
         fun sec(h: String, b: String) {
             root.addView(tv(h, 17f, Color.parseColor("#93c5fd"), bold = true).apply { setPadding(0, dp(16), 0, dp(4)) })
@@ -299,17 +314,17 @@ class CallActivity : Activity(), CallUi {
     }
 
     private fun adminListScreen(key: String, users: JSONArray) {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
         root.addView(tv("🛠 Admin — SK Call users", 20f, bold = true))
         root.addView(tv("Kaun log aapki app use kar rahe hain. Activate/Block aapki permission se.", 12f, Color.LTGRAY).apply { setPadding(0, dp(4), 0, dp(10)) })
-        root.addView(bigBtn("⟳ Refresh", "#334155") { adminPanel() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        root.addView(bigBtn("⟳ Refresh", "#1F2C34") { adminPanel() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
         if (users.length() == 0) root.addView(tv("Abhi koi user nahi.", 14f, Color.LTGRAY))
         for (i in 0 until users.length()) {
             val u = users.getJSONObject(i)
             val h = u.optString("handle"); val nm = u.optString("name"); val active = u.optBoolean("active")
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.parseColor("#1e293b")) }
+                background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.parseColor("#111B21")) }
                 layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) }
                 setPadding(dp(14), dp(12), dp(14), dp(12))
             }
@@ -331,11 +346,11 @@ class CallActivity : Activity(), CallUi {
 
     // ============================================================== locked (pending admin approval / blocked)
     private fun lockedScreen(msg: String) {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(22), dp(50), dp(22), dp(22)) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(22), dp(50), dp(22), dp(22)) }
         root.addView(tv("🔒 SK Call", 24f, bold = true).apply { gravity = Gravity.CENTER })
         root.addView(tv(msg, 14f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(26)) })
-        root.addView(bigBtn("⟳ Dobara check karein", "#2563eb") { recheckActive() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
-        root.addView(bigBtn("🛠 Admin panel (owner)", "#334155") { adminPanel() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+        root.addView(bigBtn("⟳ Dobara check karein", "#00A884") { recheckActive() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+        root.addView(bigBtn("🛠 Admin panel (owner)", "#1F2C34") { adminPanel() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
         root.addView(bigBtn("🚪 Logout", "#dc2626") { acct.logout(); CallService.goOffline(this); listScreen() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         setContentView(ScrollView(this).apply { addView(root) })
     }
@@ -500,10 +515,10 @@ class CallActivity : Activity(), CallUi {
     }
 
     private fun voiceInbox() {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
         root.addView(tv("🎤 Voice messages", 22f, bold = true))
-        root.addView(bigBtn("⟳ Naye messages check karein", "#334155") { pollInbox { voiceInbox() } }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(8); bottomMargin = dp(8) })
-        root.addView(bigBtn("← Wapis", "#334155") { listScreen() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        root.addView(bigBtn("⟳ Naye messages check karein", "#1F2C34") { pollInbox { voiceInbox() } }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(8); bottomMargin = dp(8) })
+        root.addView(bigBtn("← Wapis", "#1F2C34") { listScreen() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
         val notes = vm.list()
         if (notes.length() == 0) root.addView(tv("Abhi koi voice message nahi.", 14f, Color.LTGRAY))
         for (i in notes.length() - 1 downTo 0) {
@@ -575,7 +590,7 @@ class CallActivity : Activity(), CallUi {
 
     // ============================================================== incoming ring
     private fun ringScreen(peer: String) {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(24), dp(24), dp(24), dp(24)) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(24), dp(24), dp(24), dp(24)) }
         root.addView(tv("📞 Incoming call", 18f, Color.LTGRAY))
         root.addView(tv(peer, 28f, bold = true).apply { setPadding(0, dp(10), 0, dp(30)) })
         val rowb = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -590,7 +605,7 @@ class CallActivity : Activity(), CallUi {
 
     // ============================================================== in-call
     private fun callScreen() {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
         root.addView(tv(mgr.peerName.ifBlank { "Call" }, 24f, bold = true))
         statusView = tv(if (mgr.isIncoming) "Connecting…" else "Ringing…", 14f, Color.LTGRAY).apply { setPadding(0, dp(4), 0, dp(10)) }
         root.addView(statusView)
@@ -598,7 +613,7 @@ class CallActivity : Activity(), CallUi {
         // video area (shown only when a camera is on)
         val videoWrap = FrameLayout(this)
         val rv = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setBackgroundColor(Color.BLACK); visibility = View.GONE }
-        val lv = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setBackgroundColor(Color.parseColor("#111827")); visibility = View.GONE }
+        val lv = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setBackgroundColor(Color.parseColor("#0B141A")); visibility = View.GONE}
         remoteVideo = rv; localVideo = lv
         videoWrap.addView(rv, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         videoWrap.addView(lv, FrameLayout.LayoutParams(dp(96), dp(128)).apply { gravity = Gravity.BOTTOM or Gravity.END; setMargins(0, 0, dp(10), dp(10)) })
@@ -612,7 +627,7 @@ class CallActivity : Activity(), CallUi {
 
         val input = EditText(this).apply {
             hint = "Message…"; setHintTextColor(Color.GRAY); setTextColor(Color.WHITE)
-            inputType = InputType.TYPE_CLASS_TEXT; background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Color.parseColor("#1e293b")) }
+            inputType = InputType.TYPE_CLASS_TEXT; background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Color.parseColor("#111B21")) }
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
         // quick emojis
@@ -657,7 +672,22 @@ class CallActivity : Activity(), CallUi {
 
     private fun addChat(line: String) {
         val box = chatBox ?: return
-        box.addView(tv(line, 15f).apply { setPadding(dp(4), dp(4), dp(4), dp(4)) })
+        // WhatsApp-style bubble: my messages (start with "Main") on the right in green, others on the left in grey.
+        val mine = line.startsWith("Main ") || line.startsWith("Main:")
+        val bubble = tv(line, 15f, Color.parseColor("#E9EDEF")).apply {
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor(if (mine) "#005C4B" else "#1F2C34"))
+            }
+        }
+        box.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = if (mine) Gravity.END else Gravity.START
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) }
+            setPadding(dp(4), 0, dp(4), 0)
+            addView(bubble, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        })
     }
 
     // ============================================================== CallUi
@@ -736,9 +766,17 @@ class CallActivity : Activity(), CallUi {
 
     private fun addChatImage(b: android.graphics.Bitmap) {
         val box = chatBox ?: return
-        box.addView(ImageView(this).apply {
+        val img = ImageView(this).apply {
             setImageBitmap(b); adjustViewBounds = true
-            layoutParams = LinearLayout.LayoutParams(dp(180), WRAP_CONTENT).apply { topMargin = dp(4); bottomMargin = dp(6) }
+            background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Color.parseColor("#1F2C34")) }
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            layoutParams = LinearLayout.LayoutParams(dp(180), WRAP_CONTENT)
+        }
+        box.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4); bottomMargin = dp(6) }
+            setPadding(dp(4), 0, dp(4), 0)
+            addView(img)
         })
     }
 
@@ -788,13 +826,56 @@ class CallActivity : Activity(), CallUi {
     private fun showBusy(msg: String) { hideBusy(); busy = dlg().setMessage(msg).setCancelable(false).show() }
     private fun hideBusy() { try { busy?.dismiss() } catch (e: Exception) {}; busy = null }
 
-    private fun tv(s: String, size: Float, color: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
+    private fun tv(s: String, size: Float, color: Int = Color.parseColor("#E9EDEF"), bold: Boolean = false) = TextView(this).apply {
         text = s; textSize = size; setTextColor(color); if (bold) setTypeface(typeface, Typeface.BOLD)
+    }
+
+    // --- WhatsApp-style helpers ---
+    private fun waGreen() = Color.parseColor("#00A884")
+    private fun waSub() = Color.parseColor("#8696A0")
+    /** Green WhatsApp-style top app bar with a title; optional right-side action button. */
+    private fun topBar(title: String, actionLabel: String? = null, action: (() -> Unit)? = null) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        setBackgroundColor(Color.parseColor("#1F2C34"))
+        setPadding(dp(16), dp(14), dp(16), dp(14))
+        addView(tv(title, 20f, Color.WHITE, bold = true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        if (actionLabel != null && action != null)
+            addView(Button(this@CallActivity).apply {
+                text = actionLabel; textSize = 14f; setTextColor(Color.WHITE); isAllCaps = false
+                background = GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(waGreen()) }
+                setPadding(dp(14), dp(6), dp(14), dp(6)); setOnClickListener { action() }
+            })
+    }
+    /** Round colored avatar with the first letter of a name (like WhatsApp contact circles). */
+    private fun avatar(name: String, size: Int = 44): TextView {
+        val letter = name.trim().ifBlank { "?" }.substring(0, 1).uppercase()
+        val colors = arrayOf("#00A884", "#53BDEB", "#6A7175", "#F15C6D", "#7F66FF", "#FFB300", "#F96500")
+        val c = colors[Math.abs(name.hashCode()) % colors.size]
+        return TextView(this).apply {
+            text = letter; setTextColor(Color.WHITE); textSize = 18f; gravity = Gravity.CENTER
+            setTypeface(typeface, Typeface.BOLD)
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.parseColor(c)) }
+            layoutParams = LinearLayout.LayoutParams(dp(size), dp(size)).apply { marginEnd = dp(14) }
+        }
+    }
+    /** A WhatsApp-style chat-list row: avatar + name + subtitle. */
+    private fun chatRow(name: String, sub: String, onClick: () -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; isClickable = true
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        background = GradientDrawable().apply { setColor(Color.parseColor("#0B141A")) }
+        addView(avatar(name))
+        addView(LinearLayout(this@CallActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(tv(name, 17f))
+            addView(tv(sub, 13f, waSub()))
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        setOnClickListener { onClick() }
     }
 
     private fun chip(label: String, onClick: (View) -> Unit) = Button(this).apply {
         text = label; textSize = 14f; setTextColor(Color.WHITE); isAllCaps = false
-        background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Color.parseColor("#334155")) }
+        background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Color.parseColor("#1F2C34")) }
         setPadding(dp(14), dp(8), dp(14), dp(8)); setOnClickListener(onClick)
         (layoutParams as? LinearLayout.LayoutParams)?.marginEnd = dp(8)
     }
@@ -807,7 +888,7 @@ class CallActivity : Activity(), CallUi {
 
     private fun card(title: String, sub: String, onClick: () -> Unit) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; isClickable = true
-        background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.parseColor("#1e293b")) }
+        background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.parseColor("#111B21")) }
         layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) }
         setPadding(dp(16), dp(14), dp(16), dp(14))
         addView(tv(title, 17f)); addView(tv(sub, 12f, Color.LTGRAY))
