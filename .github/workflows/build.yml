@@ -30,8 +30,27 @@ env:
   VERSION: 1.0.${{ github.run_number }}
 
 jobs:
+  # Create (or update) the Release up front, so the build jobs can attach their files straight to it
+  # instead of GitHub Actions "artifacts". Artifacts have a small storage quota that fills up fast with
+  # the ~290 MB Windows installer; Release assets do not, so this keeps builds from failing on quota.
+  prep:
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: SK Downloader ${{ env.VERSION }}
+          make_latest: "true"
+          body: |
+            - **Windows (laptop/PC):** SK-Downloader-Setup.exe
+            - **Android (mobile) — chhota, modern phones:** SK-Downloader.apk  (arm64)
+            - **Android — agar upar wala na chale (sab phones):** SK-Downloader-all.apk  (universal)
+
   windows:
+    needs: prep
     runs-on: windows-latest
+    permissions: { contents: write }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -107,11 +126,16 @@ jobs:
           $env:APP_VERSION = "${{ env.VERSION }}"
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" windows\installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
-        with: { name: windows, path: dist-installer/SK-Downloader-Setup.exe, if-no-files-found: error }
+      - name: Attach Windows installer to the Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          files: dist-installer/SK-Downloader-Setup.exe
 
   android:
+    needs: prep
     runs-on: ubuntu-latest
+    permissions: { contents: write }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -157,35 +181,13 @@ jobs:
           cp "$D/app-arm64-v8a-$S.apk" "$GITHUB_WORKSPACE/SK-Downloader.apk"
           cp "$D/app-universal-$S.apk" "$GITHUB_WORKSPACE/SK-Downloader-all.apk"
           ls -la "$GITHUB_WORKSPACE"/SK-Downloader*.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: android
-          if-no-files-found: error
-          path: |
-            SK-Downloader.apk
-            SK-Downloader-all.apk
-
-  release:
-    needs: [windows, android]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with: { path: out, merge-multiple: true }
-      - uses: softprops/action-gh-release@v2
+      - name: Attach APKs to the Release
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VERSION }}
-          name: SK Downloader ${{ env.VERSION }}
-          make_latest: "true"
-          body: |
-            - **Windows (laptop/PC):** SK-Downloader-Setup.exe
-            - **Android (mobile) — chhota, modern phones:** SK-Downloader.apk  (arm64)
-            - **Android — agar upar wala na chale (sab phones):** SK-Downloader-all.apk  (universal)
           files: |
-            out/SK-Downloader-Setup.exe
-            out/SK-Downloader.apk
-            out/SK-Downloader-all.apk
+            SK-Downloader.apk
+            SK-Downloader-all.apk
 
   # Deploys the SK relay (voice/video calls, remote, and SK Find Me live location) to Cloudflare.
   # Runs only when the relay code changes and the CLOUDFLARE_API_TOKEN repo secret is set.
