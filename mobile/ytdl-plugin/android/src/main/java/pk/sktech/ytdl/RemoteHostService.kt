@@ -11,6 +11,10 @@ import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
 import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
@@ -20,6 +24,7 @@ import android.os.IBinder
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -109,10 +114,76 @@ class RemoteHostService : Service() {
     }
 
     private fun stopCapture() {
+        stopAudioCapture()
         try { vdisplay?.release() } catch (e: Exception) {}
         try { reader?.close() } catch (e: Exception) {}
         try { projection?.stop() } catch (e: Exception) {}
         vdisplay = null; reader = null; projection = null; latest = null
+    }
+
+    // ---------------------------------------------------------------- audio (this phone's sound → viewer)
+    // Captured with AudioPlaybackCapture (Android 10+): it grabs what apps are PLAYING (media/games),
+    // NOT the microphone, and not DRM-protected audio. Frames fan out to every viewer that turned Sound on.
+    val audioRate = 44100
+    val audioChannels = 2
+    private var audioRecord: AudioRecord? = null
+    private var audioThread: Thread? = null
+    private val audioListeners = CopyOnWriteArrayList<(ByteArray) -> Unit>()
+
+    /** A viewer turned Sound on. Returns false if this phone can't capture audio (too old / no projection). */
+    fun addAudioListener(l: (ByteArray) -> Unit): Boolean {
+        if (Build.VERSION.SDK_INT < 29 || projection == null) return false
+        audioListeners.add(l)
+        if (audioListeners.size == 1) startAudioCapture()
+        return audioRecord != null
+    }
+
+    fun removeAudioListener(l: (ByteArray) -> Unit) {
+        audioListeners.remove(l)
+        if (audioListeners.isEmpty()) stopAudioCapture()
+    }
+
+    private fun startAudioCapture() {
+        if (Build.VERSION.SDK_INT < 29) return
+        val proj = projection ?: return
+        try {
+            val cfg = AudioPlaybackCaptureConfiguration.Builder(proj)
+                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                .build()
+            val mask = AudioFormat.CHANNEL_IN_STEREO
+            val fmt = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(audioRate)
+                .setChannelMask(mask)
+                .build()
+            val min = AudioRecord.getMinBufferSize(audioRate, mask, AudioFormat.ENCODING_PCM_16BIT)
+            val rec = AudioRecord.Builder()
+                .setAudioPlaybackCaptureConfig(cfg)
+                .setAudioFormat(fmt)
+                .setBufferSizeInBytes(maxOf(min, audioRate)) // ~0.25 s stereo
+                .build()
+            rec.startRecording()
+            audioRecord = rec
+            audioThread = Thread {
+                val buf = ByteArray(3528) // ~20 ms of 44.1 kHz stereo 16-bit
+                try {
+                    while (audioThread === Thread.currentThread()) {
+                        val n = rec.read(buf, 0, buf.size)
+                        if (n > 0) { val f = buf.copyOf(n); for (cb in audioListeners) try { cb(f) } catch (e: Exception) {} }
+                        else if (n < 0) break
+                    }
+                } catch (e: Exception) {}
+            }.apply { isDaemon = true; start() }
+        } catch (e: Exception) { audioRecord = null }
+    }
+
+    private fun stopAudioCapture() {
+        audioThread = null
+        try { audioRecord?.stop() } catch (e: Exception) {}
+        try { audioRecord?.release() } catch (e: Exception) {}
+        audioRecord = null
     }
 
     fun updateNotification(sessions: Int) {

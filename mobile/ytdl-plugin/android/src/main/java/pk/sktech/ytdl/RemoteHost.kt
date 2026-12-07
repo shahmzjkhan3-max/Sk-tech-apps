@@ -261,9 +261,9 @@ class RemoteHost(
                 if (!s.alive) break
                 val sv = svc ?: break
                 val seq = sv.frameSeq.get()
-                if (seq == lastSeq) { s.slots.release(); Thread.sleep(40); continue }
+                if (seq == lastSeq) { s.slots.release(); Thread.sleep(22); continue }   // poll faster → motion resumes quicker
                 val jpeg = sv.encode(s.maxWidth, s.quality)
-                if (jpeg == null) { s.slots.release(); Thread.sleep(80); continue }
+                if (jpeg == null) { s.slots.release(); Thread.sleep(50); continue }
                 lastSeq = seq
                 s.ch.send(RemoteClient.T_JPEG, jpeg)
             }
@@ -279,7 +279,25 @@ class RemoteHost(
                 "ack" -> if (s.slots.availablePermits() < s.window) s.slots.release()
                 "bye" -> break
                 "view" -> { s.maxWidth = m.optInt("w", s.maxWidth).coerceIn(320, 2560); s.quality = m.optInt("q", s.quality).coerceIn(20, 95) }
-                "audio" -> s.ch.sendJson(JSONObject().put("t", "info").put("msg", "Two-way sound is coming in an update."))
+                "audio" -> {
+                    val on = m.optBoolean("on", true)
+                    if (on) {
+                        if (s.audioListener != null) { /* already on */ }
+                        else {
+                            val sv = svc
+                            val hdr = java.nio.ByteBuffer.allocate(5)
+                                .putInt(sv?.audioRate ?: 44100).put((sv?.audioChannels ?: 2).toByte()).array()
+                            val l: (ByteArray) -> Unit = { pcm ->
+                                try { if (s.alive) s.ch.send(RemoteClient.T_AUDIO, hdr + pcm) } catch (e: Exception) {}
+                            }
+                            val ok = sv?.addAudioListener(l) == true
+                            if (ok) s.audioListener = l
+                            else s.ch.sendJson(JSONObject().put("t", "info").put("msg", "Is phone ki awaaz capture nahi ho sakti (Android 10+ aur screen-share ON chahiye)."))
+                        }
+                    } else {
+                        s.audioListener?.let { svc?.removeAudioListener(it) }; s.audioListener = null
+                    }
+                }
                 "tap" -> {
                     val fx = m.optDouble("x", 0.0); val fy = m.optDouble("y", 0.0)
                     when {
@@ -376,12 +394,17 @@ class RemoteHost(
     // ---------- a connected viewer ----------
     inner class Session(val ch: HostChannel, val viewerName: String) {
         @Volatile var alive = true
-        val window = 6
+        val window = 5                       // frames allowed in flight: smaller = lower delay
         val slots = java.util.concurrent.Semaphore(window)
         var maxWidth = 1280
         var quality = 55
         var dx = 0.0; var dy = 0.0; var mx = 0.0; var my = 0.0; var downAt = 0L
-        fun close() { alive = false; try { ch.close() } catch (e: Exception) {} }
+        @Volatile var audioListener: ((ByteArray) -> Unit)? = null
+        fun close() {
+            alive = false
+            audioListener?.let { try { svc?.removeAudioListener(it) } catch (e: Exception) {} }; audioListener = null
+            try { ch.close() } catch (e: Exception) {}
+        }
     }
 
     // ================= links =================

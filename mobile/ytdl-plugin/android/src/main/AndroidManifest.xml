@@ -17,6 +17,13 @@
          this one (only while you connect, and only when the phone is unlocked). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Phone-to-phone file browse/copy: the host app reads its own storage to serve files to your
+         other phone. All-files access is what lets DCIM / Download / any folder actually list. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <!-- SK Call and SK Find Me are separate apps now; the downloader no longer needs camera/location. -->
     <!-- to find and start the Orbot (Tor) app -->
     <queries>

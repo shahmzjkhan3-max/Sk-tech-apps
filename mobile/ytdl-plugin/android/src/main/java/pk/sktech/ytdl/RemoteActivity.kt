@@ -62,6 +62,7 @@ class RemoteActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("sk_remote", Context.MODE_PRIVATE) }
     @Volatile private var conn: RemoteClient.Connection? = null
     @Volatile private var viewing = false
+    @Volatile private var viewerPhoneHost = false   // true while viewing a phone (not a computer)
     private var computer: RemoteClient.Computer? = null
     private var busy: AlertDialog? = null
     private var monitor = 1
@@ -125,8 +126,10 @@ class RemoteActivity : Activity() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(8), dp(18), dp(8)) }
         box.addView(text("This phone's SK ID:", 13f, Color.LTGRAY))
         box.addView(text(sk, 22f, Color.WHITE, bold = true).apply { setPadding(0, dp(2), 0, dp(10)) })
+        val filesOk = if (Build.VERSION.SDK_INT >= 30) android.os.Environment.isExternalStorageManager() else true
         box.addView(text((if (hasPw) "✓ Password is set" else "✗ No password yet") + "\n" +
             (if (acc) "✓ Control is allowed (Accessibility on)" else "✗ Control not allowed yet — you can see the screen but not tap") + "\n" +
+            (if (filesOk) "✓ File access allowed (your other phone can copy files)" else "✗ File access off — the other phone would see empty folders") + "\n" +
             (if (on) "✓ Sharing is ON" else "✗ Sharing is OFF"), 14f, Color.LTGRAY).apply { setPadding(0, 0, 0, dp(10)) })
 
         val holder = ScrollView(this).apply { addView(box) }
@@ -141,6 +144,18 @@ class RemoteActivity : Activity() {
         box.addView(row("🖐  Allow control (Accessibility)", if (acc) "On" else "Needed only to let the other phone tap") {
             d.dismiss()
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); toast("Find “SK Downloader” and turn it on")
+        })
+        box.addView(row("📂  Allow file access (All files)", if (filesOk) "On" else "So the other phone can browse & copy files") {
+            d.dismiss()
+            if (Build.VERSION.SDK_INT >= 30) {
+                try {
+                    startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        android.net.Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (e: Exception) {
+                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+                toast("Turn ON “Allow access to manage all files” for SK Downloader")
+            } else toast("Already allowed on this Android version")
         })
         box.addView(row(if (on) "⏹  Stop sharing this phone" else "▶  Start sharing this phone", if (on) "Sharing is ON now" else "Turn ON so the other phone can connect") {
             if (on) { RemoteHost.setEnabled(this, false); RemoteHostService.stop(this); toast("Sharing stopped"); d.dismiss(); showList() }
@@ -289,8 +304,8 @@ class RemoteActivity : Activity() {
     private fun sendView() {
         val internet = conn?.viaInternet == true
         val (w, q) = when (quality()) {
-            1 -> 960 to 35; 2 -> 1280 to 45; 3 -> 1600 to 60; 4 -> 2560 to 80
-            else -> if (internet) 1100 to 40 else 1440 to 55 // Auto: lighter through the internet
+            1 -> 900 to 32; 2 -> 1200 to 42; 3 -> 1600 to 60; 4 -> 2560 to 80
+            else -> if (internet) 960 to 38 else 1440 to 55 // Auto: lighter through the internet = less delay
         }
         send(JSONObject().put("t", "view").put("monitor", monitor).put("w", w).put("q", q))
     }
@@ -340,6 +355,7 @@ class RemoteActivity : Activity() {
         root.addView(column, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         fun applyPadMode(on: Boolean) { screen.padMode = on; padPanel.visibility = if (on) View.VISIBLE else View.GONE; screen.invalidate() }
         val phoneHost = c.kind == "phone"
+        viewerPhoneHost = phoneHost
         applyPadMode(if (phoneHost) false else prefs.getBoolean("touchpad", false))
 
         // invisible text box that receives the phone keyboard
@@ -968,7 +984,14 @@ class RemoteActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (viewing) disconnect(null) else finish()
+        when {
+            // While controlling: Back must NOT drop the connection. On a phone it sends Back to the
+            // remote phone (navigate it); on a computer it just hides the app, call stays connected.
+            // Disconnect only from the ✕ button in the top bar.
+            viewing && viewerPhoneHost -> key("back")
+            viewing -> moveTaskToBack(true)
+            else -> finish()
+        }
     }
 
     override fun onDestroy() {
