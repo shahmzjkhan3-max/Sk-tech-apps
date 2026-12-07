@@ -972,7 +972,7 @@ class CallActivity : Activity(), CallUi {
     }
 
     // ============================================================== dialling
-    private fun startCall(c: Contact) {
+    private fun startCall(c: Contact, attempt: Int = 0) {
         if (acct.blockedCached()) { lockedScreen("Aapka account owner ne block kar diya hai. Owner se baat karein."); return }
         if (!ensureMicPermission()) return
         if (mgr.inCall) { toast("Pehle se ek call chal rahi hai"); return }
@@ -981,18 +981,26 @@ class CallActivity : Activity(), CallUi {
             // use the contact's CURRENT public key (whichever phone they're online with), then pin it
             val pub = acct.lookup(c.handle)?.pub?.ifBlank { c.pub } ?: c.pub
             var last: String? = null
+            var code: String? = null
             try {
                 val (conn, _) = client.connectRelay(RemoteClient.callRoomFromHandle(c.handle), null, pub, intent = "call") { }
                 main.post { hideBusy(); mgr.ui = this; mgr.startOutgoing(this, wireOf(conn), c.name.ifBlank { c.handle }, c.handle); callScreen() }
                 return@execute
             } catch (e: RemoteClient.RemoteError) {
-                // Tell apart "MERA apna net band" from "saamne wala offline" so the message isn't misleading.
+                code = e.code
+                // Tell apart "MERA apna net band" from "saamne wala offline / relay busy" so it isn't misleading.
                 last = when {
                     !hasInternet() -> "Aap ke phone ka internet band lag raha hai.\n\nWi-Fi ya mobile data on karein, phir dobara call karein."
                     e.code == "offline" -> "${c.name.ifBlank { c.handle }} abhi call ke liye online nahi.\n\nUn ke phone par SK Call khula ho aur “Available for calls” ON ho — phir dobara call karein. (Voice message abhi bhi bhej sakte hain — woh baad mein mil jayega.)"
                     else -> e.message
                 }
             } catch (e: Throwable) { last = if (!hasInternet()) "Aap ke phone ka internet band lag raha hai. Wi-Fi/data on karke dobara koshish karein." else (e.message ?: e.javaClass.simpleName) }
+            // A "busy" (relay hiccup / host just reconnecting) usually works on a quick retry — do ONE
+            // silent retry before bothering the user, so "kabhi lagti kabhi nahi" mostly disappears.
+            if (code == "busy" && attempt < 1 && hasInternet()) {
+                main.postDelayed({ if (!mgr.inCall) startCall(c, attempt + 1) }, 1400)
+                return@execute
+            }
             main.post {
                 hideBusy()
                 dlg().setTitle("Call na ho saki").setMessage(last ?: "Woh abhi call ke liye online nahi.\n\nUn ke phone par SK Call → “Available for calls” on hona chahiye.")

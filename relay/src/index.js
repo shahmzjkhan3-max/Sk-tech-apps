@@ -67,6 +67,16 @@ export class Room {
   }
 
   async fetch(req) {
+    // Never let an unexpected throw turn into a raw HTTP 500 on a WebSocket upgrade — the phone shows
+    // that as a scary "no internet / server error". Fall back to 503 (caller treats it as "busy, retry").
+    try {
+      return await this.route(req);
+    } catch (e) {
+      return new Response("Relay busy", { status: 503 });
+    }
+  }
+
+  async route(req) {
     const url = new URL(req.url);
     const [kind, , ch] = url.pathname.split("/").filter(Boolean);
     const hosts = this.ctx.getWebSockets("host");
@@ -81,11 +91,20 @@ export class Room {
     }
 
     if (kind === "p") {
-      if (!hosts.length) return new Response("Computer offline", { status: 404 });
+      if (!hosts.length) return new Response("Host offline", { status: 404 });
       if (this.ctx.getWebSockets("phone").length >= 8) return new Response("Busy", { status: 429 });
       const c = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
+      // Notify a LIVE host first. A host socket can be half-dead (its phone/app went to sleep or the
+      // network dropped) but still listed here until the room notices; calling send() on it throws.
+      // Try each host, drop the dead ones, and only accept the caller once a live host has the invite —
+      // otherwise the caller would get a 500 even though another of the user's phones is reachable.
+      let delivered = false;
+      for (const host of hosts) {
+        try { host.send(JSON.stringify({ t: "open", ch: c })); delivered = true; break; }
+        catch (e) { try { host.close(1011, "dead"); } catch (x) {} }
+      }
+      if (!delivered) return new Response("Host offline", { status: 404 });
       const { client } = this.accept(["phone", "p:" + c]);
-      hosts[0].send(JSON.stringify({ t: "open", ch: c }));
       await this.ctx.storage.setAlarm(Date.now() + 20000); // phone not taken by then: close it
       return new Response(null, { status: 101, webSocket: client });
     }

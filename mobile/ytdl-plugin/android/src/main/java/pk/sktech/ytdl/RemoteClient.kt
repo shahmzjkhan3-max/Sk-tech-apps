@@ -285,7 +285,13 @@ class RemoteClient(private val ctx: Context) {
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); end(null) }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { end(null) }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                end(if (response?.code == 404) "offline" else (t.message ?: t.javaClass.simpleName))
+                val code = response?.code
+                end(when {
+                    code == 404 -> "offline"                 // host not in the room → the other side is offline
+                    code == 429 -> "busy"                    // room full
+                    code != null && code >= 500 -> "busy"    // relay hiccup / stale host socket → retry usually works
+                    else -> (t.message ?: t.javaClass.simpleName)
+                })
             }
         })
 
@@ -294,9 +300,10 @@ class RemoteClient(private val ctx: Context) {
                 close()
                 throw RemoteError(when (failure) {
                     "offline" -> "The computer is not online right now.\n\nOn the computer: SK Downloader must be open (it can stay in the tray), the phone remote must be on, and the computer must be awake (not sleeping) with internet."
+                    "busy" -> "Abhi connect nahi ho saka (relay thori der ke liye busy ya saamne wala phone abhi dobara jur raha hai). Thori der baad “Dobara” dabayein."
                     null -> "The computer did not answer through the internet. Check that SK Downloader is open on it and try again."
                     else -> "No internet connection to the SK relay ($failure). Check this phone's internet."
-                }, if (failure == "offline") "offline" else "relay")
+                }, when (failure) { "offline" -> "offline"; "busy" -> "busy"; else -> "relay" })
             }
         }
 
