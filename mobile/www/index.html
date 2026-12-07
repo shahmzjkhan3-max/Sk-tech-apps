@@ -263,7 +263,26 @@
       <button class="btn ghost" id="close-settings">Close</button>
     </div>
     <p class="small muted" id="settings-msg"></p>
+    <div class="actions" style="margin-top:10px">
+      <button class="btn ghost" id="open-owner">👑 Owner control (my devices)</button>
+    </div>
     <p class="small muted">Downloads work for YouTube, Facebook, Instagram, TikTok, X/Twitter, Vimeo, Dailymotion, Reddit, SoundCloud and 1000+ other sites. Private videos that need a login cannot be downloaded. Only download videos you have the right to keep.</p>
+  </div>
+</div>
+
+<!-- Owner control: every phone running this app, with block / unblock. Needs the owner's admin key. -->
+<div id="owner" class="sheet" hidden>
+  <div class="sheet-body">
+    <h2>👑 Owner control — my devices</h2>
+    <p class="small muted">Every phone running SK Downloader is listed here. Turn any one OFF to disable the app on it, or ON to allow it again. Only you can open this — it needs your admin key.</p>
+    <label>Admin key
+      <input id="owner-key" type="password" placeholder="your secret admin key"></label>
+    <div class="actions">
+      <button class="btn" id="owner-load">Show devices</button>
+      <button class="btn ghost" id="close-owner">Close</button>
+    </div>
+    <p class="small muted" id="owner-msg"></p>
+    <div id="owner-list"></div>
   </div>
 </div>
 

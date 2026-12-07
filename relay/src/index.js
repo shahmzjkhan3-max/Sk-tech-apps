@@ -25,9 +25,11 @@ export default {
     // (never the password), the owner's public key (public), and an end-to-end-encrypted contacts
     // backup (only the owner's password can open it). This gives every person a unique SK ID and
     // login from any phone, without the relay ever seeing anything private.
-    if (kind === "acct" || kind === "admin") {
+    // /dev = SK Downloader device registry (the owner can see every phone running the app and
+    // block/unblock it). Lives in the SAME registry object so it shares the one admin key.
+    if (kind === "acct" || kind === "admin" || kind === "dev") {
       if (req.method !== "POST") return new Response("POST only", { status: 405 });
-      // One registry object holds every account, so the admin can see and toggle them all.
+      // One registry object holds every account + device, so the admin can see and toggle them all.
       return env.ACCT.get(env.ACCT.idFromName("registry")).fetch(req);
     }
     if (!["h", "p", "a", "s", "g"].includes(kind) || !ID.test(id || "")) return new Response("Not found", { status: 404 });
@@ -158,6 +160,7 @@ export class Acct {
     try { body = await req.json(); } catch (e) { return Response.json({ ok: false, reason: "badjson" }, { status: 400 }); }
     const op = body && typeof body.op === "string" ? body.op : "";
     if (parts[0] === "admin") return this.admin(op, body);
+    if (parts[0] === "dev") return this.device(op, body);
 
     const handle = (parts[1] || "").toLowerCase();
     if (!HANDLE.test(handle)) return Response.json({ ok: false, reason: "badhandle" }, { status: 400 });
@@ -226,6 +229,23 @@ export class Acct {
     return Response.json({ ok: false, reason: "badop" }, { status: 400 });
   }
 
+  // ---------- SK Downloader devices (each app instance checks in; owner can block one) ----------
+  async device(op, body) {
+    const devId = (typeof body.devId === "string" ? body.devId : "").slice(0, 64);
+    if (!/^[0-9a-zA-Z_-]{8,64}$/.test(devId)) return Response.json({ ok: false, reason: "baddev" }, { status: 400 });
+    const key = "d:" + devId;
+    const rec = (await this.ctx.storage.get(key)) || { created: Date.now(), blocked: false };
+    if (op === "checkin") {
+      rec.name = (typeof body.name === "string" ? body.name : rec.name || "").slice(0, 80);
+      rec.model = (typeof body.model === "string" ? body.model : rec.model || "").slice(0, 80);
+      rec.ver = (typeof body.ver === "string" ? body.ver : rec.ver || "").slice(0, 32);
+      rec.lastSeen = Date.now();
+      await this.ctx.storage.put(key, rec);
+      return Response.json({ ok: true, active: !rec.blocked });
+    }
+    return Response.json({ ok: false, reason: "badop" }, { status: 400 });
+  }
+
   // ---------- admin (the app owner) ----------
   // The first key presented becomes the admin key (stored only as a hash). After that, every admin
   // call must present the same key. The admin can list all accounts and activate/block any of them.
@@ -251,6 +271,33 @@ export class Acct {
       if (!rec) return Response.json({ ok: false, reason: "notfound" });
       rec.blocked = !body.active;   // admin "active=false" → block; "active=true" → unblock
       await this.ctx.storage.put("u:" + handle, rec);
+      return Response.json({ ok: true });
+    }
+
+    // ---- SK Downloader devices ----
+    if (op === "devlist") {
+      const map = await this.ctx.storage.list({ prefix: "d:" });
+      const devices = [];
+      for (const [k, v] of map) devices.push({
+        devId: k.slice(2), name: v.name || "", model: v.model || "", ver: v.ver || "",
+        active: !v.blocked, created: v.created || 0, lastSeen: v.lastSeen || 0,
+      });
+      devices.sort((a, b) => b.lastSeen - a.lastSeen);
+      return Response.json({ ok: true, devices });
+    }
+
+    if (op === "devsetactive") {
+      const devId = (typeof body.devId === "string" ? body.devId : "").slice(0, 64);
+      const rec = await this.ctx.storage.get("d:" + devId);
+      if (!rec) return Response.json({ ok: false, reason: "notfound" });
+      rec.blocked = !body.active;
+      await this.ctx.storage.put("d:" + devId, rec);
+      return Response.json({ ok: true });
+    }
+
+    if (op === "devremove") {
+      const devId = (typeof body.devId === "string" ? body.devId : "").slice(0, 64);
+      await this.ctx.storage.delete("d:" + devId);
       return Response.json({ ok: true });
     }
 

@@ -159,6 +159,54 @@ class YtdlPlugin : Plugin() {
         call.resolve()
     }
 
+    // ---------- owner device control (block/unblock any phone running this app) ----------
+    @PluginMethod
+    fun deviceCheckin(call: PluginCall) {
+        val g = DeviceGuard(context)
+        // answer instantly from the cached state, then refresh from the relay in the background
+        call.resolve(JSObject().put("active", !g.blockedCached()).put("devId", g.deviceId()))
+        io.execute { try { g.checkin() } catch (e: Exception) {} }
+    }
+
+    @PluginMethod
+    fun deviceStatus(call: PluginCall) {
+        io.execute {
+            val active = try { DeviceGuard(context).checkin() } catch (e: Exception) { !DeviceGuard(context).blockedCached() }
+            call.resolve(JSObject().put("active", active))
+        }
+    }
+
+    @PluginMethod
+    fun deviceAdminList(call: PluginCall) {
+        val key = call.getString("key") ?: ""
+        io.execute {
+            val arr = DeviceGuard(context).adminList(key)
+            if (arr == null) call.reject("badkey")
+            else call.resolve(JSObject().put("devices", JSArray(arr.toString())))
+        }
+    }
+
+    @PluginMethod
+    fun deviceAdminSet(call: PluginCall) {
+        val key = call.getString("key") ?: ""
+        val devId = call.getString("devId") ?: ""
+        val active = call.getBoolean("active", true) ?: true
+        io.execute {
+            val ok = DeviceGuard(context).adminSetActive(key, devId, active)
+            if (ok) call.resolve() else call.reject("failed")
+        }
+    }
+
+    @PluginMethod
+    fun deviceAdminRemove(call: PluginCall) {
+        val key = call.getString("key") ?: ""
+        val devId = call.getString("devId") ?: ""
+        io.execute {
+            val ok = DeviceGuard(context).adminRemove(key, devId)
+            if (ok) call.resolve() else call.reject("failed")
+        }
+    }
+
     // ---------- secure browser ----------
     @PluginMethod
     fun openPrivacy(call: PluginCall) {

@@ -351,6 +351,61 @@ $("#save-settings").onclick = async () => {
 $("#pin-new").placeholder = store.get("pin", null) ? "PIN is on — type a new one to change it" : "4–8 digits, empty = no lock";
 $("#update-engine").onclick = () => updateEngine(true);
 
+// ---------- device block (owner can disable this app remotely) ----------
+function deviceBlockOverlay(show) {
+  let el = $("#dev-block");
+  if (!show) { el?.remove(); return; }
+  if (el) return;
+  el = document.createElement("div");
+  el.id = "dev-block";
+  el.style.cssText = "position:fixed;inset:0;z-index:99999;background:#0b141a;color:#e9edef;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:32px;font-size:18px;line-height:1.6";
+  el.innerHTML = "<div style='font-size:52px'>⛔</div><div style='margin-top:14px;font-weight:700'>Yeh app band kar di gayi hai</div><div style='margin-top:8px;font-size:15px;opacity:.8'>Owner ne is phone par SK Downloader ko off kar diya hai.<br>Dobara chalane ke liye owner se raabta karein.</div>";
+  document.body.appendChild(el);
+}
+async function checkDevice(initial) {
+  if (!native || !Ytdl.deviceCheckin) return;
+  try {
+    const r = initial ? await Ytdl.deviceCheckin() : await Ytdl.deviceStatus();
+    deviceBlockOverlay(r && r.active === false);
+  } catch { /* offline: leave as-is */ }
+}
+
+// ---------- owner control (list my devices, block / unblock) ----------
+$("#open-owner").onclick = () => { $("#settings").hidden = true; $("#owner").hidden = false; $("#owner-key").value = store.get("ownerKey", ""); };
+$("#close-owner").onclick = () => { $("#owner").hidden = true; $("#owner-list").innerHTML = ""; };
+$("#owner-load").onclick = () => loadDevices();
+async function loadDevices() {
+  const key = $("#owner-key").value.trim();
+  if (key.length < 6) { $("#owner-msg").textContent = "Admin key kam az kam 6 character."; return; }
+  store.set("ownerKey", key);
+  $("#owner-msg").textContent = "Loading…"; $("#owner-list").innerHTML = "";
+  try {
+    const { devices } = await Ytdl.deviceAdminList({ key });
+    $("#owner-msg").textContent = devices.length ? `${devices.length} device(s)` : "Abhi koi device nahi.";
+    const myId = store.get("myDevId", "");
+    for (const d of devices) {
+      const row = document.createElement("div");
+      row.className = "file-row";
+      row.style.cssText = "display:flex;align-items:center;gap:8px;padding:10px;border-radius:10px;background:#1f2c34;margin-top:6px";
+      const seen = d.lastSeen ? new Date(d.lastSeen).toLocaleString() : "—";
+      row.innerHTML = `<div style="flex:1;min-width:0"><div style="font-weight:600">${esc(d.model || d.name || d.devId)}${d.devId === myId ? " (yeh phone)" : ""}</div>`
+        + `<div class="small muted">v${esc(d.ver || "?")} · last seen ${esc(seen)} · ${d.active ? "🟢 Active" : "🔴 Blocked"}</div></div>`;
+      const btn = document.createElement("button");
+      btn.className = "btn " + (d.active ? "ghost" : "");
+      btn.textContent = d.active ? "Block" : "Unblock";
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try { await Ytdl.deviceAdminSet({ key, devId: d.devId, active: !d.active }); toast(d.active ? "Blocked" : "Unblocked"); loadDevices(); }
+        catch { toast("Nahi ho saka"); btn.disabled = false; }
+      };
+      row.appendChild(btn);
+      $("#owner-list").appendChild(row);
+    }
+  } catch (e) {
+    $("#owner-msg").textContent = "Ghalat admin key, ya net masla.";
+  }
+}
+
 async function updateEngine(manual) {
   if (!native) return;
   if (manual) $("#settings-msg").textContent = "Updating… (this needs internet)";
@@ -577,6 +632,10 @@ async function runEdit({ uri, args, ext, name, duration, label }) {
   renderFiles();
   await lockIfNeeded();
   if (!native) { $("#engine").textContent = "Open this inside the SK Downloader Android app."; return; }
+  // owner remote control: learn this device's id, apply any block, then re-check periodically
+  try { const r = await Ytdl.deviceCheckin(); if (r?.devId) store.set("myDevId", r.devId); deviceBlockOverlay(r && r.active === false); } catch {}
+  setTimeout(() => checkDevice(false), 8000);
+  setInterval(() => checkDevice(false), 60000);
   const useShared = (text) => {
     const u = findUrl(text);
     if (!u) return;
