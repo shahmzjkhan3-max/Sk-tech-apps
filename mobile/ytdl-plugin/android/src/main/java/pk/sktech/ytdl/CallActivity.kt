@@ -189,6 +189,7 @@ class CallActivity : Activity(), CallUi {
                     if (ensureMicPermission()) {
                         net.execute { acct.publishPub(client.myPubHex()) }
                         CallService.goOnline(this@CallActivity); toast("Ab aap ki SK ID par call aa sakti hai")
+                        askBatteryExemption()   // so calls arrive even with the app closed (background)
                     } else isChecked = false
                 } else { CallService.goOffline(this@CallActivity); toast("Calls band") }
             }
@@ -496,7 +497,9 @@ class CallActivity : Activity(), CallUi {
             "• Password rakhein (kam az kam 4). Yehi SK ID + password kisi bhi phone par login ke liye.\n" +
             "• Nayi ID banane ke baad owner (admin) use activate karega, tab chalegi.")
         sec("2) Call lene ke liye “Available for calls” on karein",
-            "• Upar wala switch on karein aur microphone ki ijazat de dein — tabhi aap ki ID par call aa sakti hai.")
+            "• Upar wala switch on karein aur microphone ki ijazat de dein — tabhi aap ki ID par call aa sakti hai.\n" +
+            "• App band hone par bhi call aaye (jaise WhatsApp): jab pehli baar switch on karenge to “battery optimisation se chhoot” maangi jayegi — “Ijazat dein” dabayein.\n" +
+            "• Xiaomi/Redmi, Oppo, Vivo, Realme, Samsung, Infinix, Tecno par: Settings → Apps → SK Call → “Autostart” on karein aur battery ko “No restrictions/Unrestricted” rakhein. Warna phone band app ki service maar deta hai aur call nahi aati.")
         sec("3) Contact add karein",
             "• “Contact add karein” → us banday ki SK ID (username ya mobile number) likhein → naam de dein.")
         sec("4) Call / Video / Message / Voice message",
@@ -1310,6 +1313,32 @@ class CallActivity : Activity(), CallUi {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             try { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 93) } catch (e: Exception) {}
         }
+    }
+
+    /** Ask once to be exempt from battery optimisation. This is what lets calls arrive with the app
+     *  CLOSED (like WhatsApp): without it, many phones (Xiaomi/Redmi, Oppo, Vivo, Realme, Samsung,
+     *  Infinix, Tecno) kill the background call-listener to save battery. Asked only when not already
+     *  exempt, and at most once (so it isn't annoying). */
+    private fun askBatteryExemption() {
+        if (Build.VERSION.SDK_INT < 23) return
+        if (prefs.getBoolean("askedBattOpt", false)) return
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            if (pm.isIgnoringBatteryOptimizations(packageName)) return
+            prefs.edit().putBoolean("askedBattOpt", true).apply()
+            dlg().setTitle("Band app par bhi call aaye")
+                .setMessage("Taake SK Call band hone par bhi (background mein) call aaye — jaise WhatsApp — is phone par SK Call ko “battery optimisation” se chhoot de dein (Allow / Don't optimize).\n\nKuch phones (Xiaomi, Oppo, Vivo, Samsung…) mein “Autostart” bhi on karna parta hai Settings → Apps → SK Call mein.")
+                .setPositiveButton("Ijazat dein") { _, _ ->
+                    try {
+                        @Suppress("BatteryLife")
+                        startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            android.net.Uri.parse("package:$packageName")))
+                    } catch (e: Exception) {
+                        try { startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (e2: Exception) {}
+                    }
+                }
+                .setNegativeButton("Baad mein", null).show()
+        } catch (e: Exception) {}
     }
 
     /** Does this phone actually have internet right now? Used to show the right reason when a call fails. */

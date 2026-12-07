@@ -156,6 +156,19 @@ class CallService : Service() {
         return b.build()
     }
 
+    /** If the user swipes SK Call out of recents while "online", keep presence alive (WhatsApp-style):
+     *  ask Android to restart this foreground service so incoming calls still arrive with the app closed. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        try {
+            if (isOnline(this) || CallManager.get(this).inCall || GroupCall.get().inGroup) {
+                val restart = Intent(applicationContext, CallService::class.java)
+                    .setAction(if (isOnline(this)) ONLINE else CALL).putExtra("text", "Available for calls")
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(restart) else startService(restart)
+            }
+        } catch (e: Exception) {}
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() { stopGuard(); stopHost(); super.onDestroy() }
 
     companion object {
