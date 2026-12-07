@@ -128,14 +128,31 @@ class VoiceMsg(private val ctx: Context) {
     }
 
     fun list(): JSONArray = try { JSONArray(prefs.getString("list", "[]")) } catch (e: Exception) { JSONArray() }
-    fun unplayedCount(): Int { val a = list(); var n = 0; for (i in 0 until a.length()) if (!a.getJSONObject(i).optBoolean("played") && a.getJSONObject(i).optString("dir") != "out") n++; return n }
+    fun unplayedCount(): Int { val a = list(); var n = 0; for (i in 0 until a.length()) { val o = a.getJSONObject(i); if (!o.optBoolean("played") && o.optString("dir") != "out" && o.optString("kind") != "call") n++ }; return n }
     /** Notes exchanged with one contact (incoming from them + outgoing to them), oldest first. */
     fun listFor(handle: String): JSONArray {
         val a = list(); val out = JSONArray()
         for (i in 0 until a.length()) { val o = a.getJSONObject(i); if (o.optString("from") == handle || o.optString("to") == handle) out.put(o) }
         return out
     }
+    /** Every call across all contacts (for the Call Log tab), newest first. */
+    fun listCalls(): JSONArray {
+        val a = list(); val calls = ArrayList<JSONObject>()
+        for (i in 0 until a.length()) { val o = a.getJSONObject(i); if (o.optString("kind") == "call") calls.add(o) }
+        calls.sortByDescending { it.optLong("ts") }
+        val out = JSONArray(); for (o in calls) out.put(o); return out
+    }
+    /** Count of missed, not-yet-seen calls (for the Call Log badge). */
+    fun missedCount(): Int { val a = list(); var n = 0; for (i in 0 until a.length()) { val o = a.getJSONObject(i); if (o.optString("kind") == "call" && o.optBoolean("missed") && !o.optBoolean("played")) n++ }; return n }
+
     fun fileFor(id: String): File = File(dir, "$id.m4a")
+
+    /** Mark every missed call as seen (clears the Call-log badge once the user opens the log). */
+    fun markCallsSeen() {
+        val a = list(); var changed = false
+        for (i in 0 until a.length()) { val o = a.getJSONObject(i); if (o.optString("kind") == "call" && !o.optBoolean("played")) { o.put("played", true); changed = true } }
+        if (changed) save(a)
+    }
 
     fun markPlayed(id: String) {
         val a = list()

@@ -83,13 +83,16 @@ class CallManager private constructor() {
         // file the call log against the caller's SK ID: resolve it from their (pinned) public key so it
         // lands in the right contact thread even though the on-wire name is just a display name.
         val handle = resolveHandle(ctx, peerPubHex, peerName)
-        val s = CallSession(ctx.applicationContext, wireOf(ch), peerName, incoming = true, mgr = this, peerHandle = handle)
+        // Show WHO is calling: prefer the saved contact's name, then their SK ID, then the on-wire name —
+        // so the callee never sees a blank "Incoming call —" and knows who it is.
+        val shownName = resolveName(ctx, peerPubHex, handle, peerName)
+        val s = CallSession(ctx.applicationContext, wireOf(ch), shownName, incoming = true, mgr = this, peerHandle = handle)
         session = s
-        CallService.start(ctx, "Incoming call from $peerName")
+        CallService.start(ctx, "Incoming call from $shownName")
         Ringer.incoming(ctx.applicationContext)          // loud ring + vibrate (works with app closed)
-        CallService.postIncoming(ctx, peerName)          // full-screen "Call aa rahi hai" notification + Accept/Decline
-        post { ui?.onRinging(peerName, true) }
-        wake(ctx, peerName)
+        CallService.postIncoming(ctx, shownName)         // full-screen "Call aa rahi hai" notification + Accept/Decline
+        post { ui?.onRinging(shownName, true) }
+        wake(ctx, shownName)
         s.run()   // blocks on this thread until the call ends
         logCall(ctx, s)
         session = null
@@ -148,6 +151,21 @@ class CallManager private constructor() {
             } catch (e: Exception) {}
         }
         return fallbackName
+    }
+
+    /** A friendly name to show for the caller: saved contact name → SK ID (handle) → on-wire name. */
+    private fun resolveName(ctx: Context, pubHex: String, handle: String, fallbackName: String): String {
+        try {
+            val arr = org.json.JSONArray(
+                ctx.getSharedPreferences("sk_call_contacts", Context.MODE_PRIVATE).getString("list", "[]"))
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val match = (pubHex.isNotBlank() && o.optString("pub").equals(pubHex, ignoreCase = true)) ||
+                    (handle.isNotBlank() && o.optString("handle").equals(handle, ignoreCase = true))
+                if (match) { val nm = o.optString("name"); if (nm.isNotBlank()) return nm }
+            }
+        } catch (e: Exception) {}
+        return fallbackName.ifBlank { handle }
     }
 
     // ---------- conference (turn a 1:1 call into a group with more contacts) ----------

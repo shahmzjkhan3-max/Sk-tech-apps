@@ -94,6 +94,13 @@ class SkAccount(private val ctx: Context) {
     /** Last known block state (cached by myActive). Lets the app lock at once, then confirm over the net. */
     fun blockedCached(): Boolean = prefs.getBoolean("blocked", false)
 
+    /** "I am online" heartbeat — stamps lastSeen on the relay so the owner's admin panel sees who is
+     *  online now. Cheap, no password; safe to call periodically from the presence service. */
+    fun heartbeat() {
+        val h = handle(); if (h.isEmpty()) return
+        post(h, JSONObject().put("op", "seen"))
+    }
+
     // ---------- admin (app owner only) ----------
     fun adminList(key: String): JSONArray? {
         val r = adminPost(JSONObject().put("op", "list").put("key", key)) ?: return null
@@ -102,6 +109,11 @@ class SkAccount(private val ctx: Context) {
     }
     fun adminSetActive(key: String, handle: String, active: Boolean): Boolean {
         val r = adminPost(JSONObject().put("op", "setactive").put("key", key).put("handle", handle).put("active", active)) ?: return false
+        return r.optBoolean("ok", false)
+    }
+    /** Owner-only: delete a user's SK Call account completely (and its mailbox). ID becomes free again. */
+    fun adminDelete(key: String, handle: String): Boolean {
+        val r = adminPost(JSONObject().put("op", "delete").put("key", key).put("handle", handle)) ?: return false
         return r.optBoolean("ok", false)
     }
     private fun adminPost(body: JSONObject): JSONObject? = try {

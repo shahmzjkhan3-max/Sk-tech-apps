@@ -175,6 +175,15 @@ export class Acct {
     // "active" now means "not blocked": accounts work by default; the admin can block (deactivate) anyone.
     if (op === "get") return Response.json({ ok: true, taken: !!rec, pub: rec ? rec.pub : "", name: rec ? rec.name : "", active: rec ? !rec.blocked : false });
 
+    // lightweight "I am online" heartbeat — only stamps lastSeen so the owner's admin panel can show
+    // who is online right now. No password needed and it can change nothing else; it is just presence.
+    if (op === "seen") {
+      if (!rec) return Response.json({ ok: true });
+      rec.lastSeen = Date.now();
+      await this.ctx.storage.put(key, rec);
+      return Response.json({ ok: true, active: !rec.blocked });
+    }
+
     if (op === "claim") {
       if (rec) return Response.json({ ok: false, taken: true });
       if (!okV(body.verifier) || !pub) return Response.json({ ok: false, reason: "bad" }, { status: 400 });
@@ -260,7 +269,7 @@ export class Acct {
     if (op === "list") {
       const map = await this.ctx.storage.list({ prefix: "u:" });
       const users = [];
-      for (const [k, v] of map) users.push({ handle: k.slice(2), name: v.name || "", active: !v.blocked, created: v.created || 0 });
+      for (const [k, v] of map) users.push({ handle: k.slice(2), name: v.name || "", active: !v.blocked, created: v.created || 0, lastSeen: v.lastSeen || 0 });
       users.sort((a, b) => b.created - a.created);
       return Response.json({ ok: true, users });
     }
@@ -271,6 +280,17 @@ export class Acct {
       if (!rec) return Response.json({ ok: false, reason: "notfound" });
       rec.blocked = !body.active;   // admin "active=false" → block; "active=true" → unblock
       await this.ctx.storage.put("u:" + handle, rec);
+      return Response.json({ ok: true });
+    }
+
+    // delete an account completely: the account record AND its store-and-forward voice-note mailbox.
+    // Only the owner (admin key) can do this. The SK ID becomes free to claim again.
+    if (op === "delete") {
+      const handle = (typeof body.handle === "string" ? body.handle : "").toLowerCase();
+      if (!HANDLE.test(handle)) return Response.json({ ok: false, reason: "badhandle" }, { status: 400 });
+      await this.ctx.storage.delete("u:" + handle);
+      const mbox = await this.ctx.storage.list({ prefix: "m:" + handle + ":" });
+      for (const k of mbox.keys()) await this.ctx.storage.delete(k);
       return Response.json({ ok: true });
     }
 

@@ -43,7 +43,10 @@ class CallService : Service() {
             override fun run() {
                 io.execute {
                     val a = SkAccount(applicationContext)
-                    if (a.isLoggedIn() && !a.myActive()) main.post { onBlocked() }
+                    if (a.isLoggedIn()) {
+                        a.heartbeat()                                   // stamp lastSeen so the owner sees "online now"
+                        if (!a.myActive()) main.post { onBlocked() }
+                    }
                 }
                 main.postDelayed(this, 45_000)
             }

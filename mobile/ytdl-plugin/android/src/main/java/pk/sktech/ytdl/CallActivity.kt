@@ -44,13 +44,17 @@ class CallActivity : Activity(), CallUi {
     private val gc by lazy { GroupCall.get() }
     private val vm by lazy { VoiceMsg(this) }
     private var gcList: LinearLayout? = null
+    private var confStatus: TextView? = null                  // conference status line ("joining…", member count)
+    private var confWatchdog: Runnable? = null                // fires if nobody else joins the conference
     private var confBox: LinearLayout? = null                 // the vertical stack of conference video tiles
     private val confTiles = HashMap<Int, ImageView>()         // member id → its video tile
     private val confWrap = HashMap<Int, View>()               // member id → its tile container (for removal)
     private val confNames = HashMap<Int, String>()            // member id → name (for the tile label)
     private val REQ_LOCK = 9120
     private val main = Handler(Looper.getMainLooper())
-    private val net = Executors.newSingleThreadExecutor()
+    // A pool (not a single thread): if one network call stalls on a flaky relay, it must not block the
+    // next user action behind it — that head-of-line stall is what made login hang on "Login ho raha hai…".
+    private val net = Executors.newCachedThreadPool()
     private val prefs by lazy { getSharedPreferences("sk_remote_host", Context.MODE_PRIVATE) }
 
     private var chatBox: LinearLayout? = null
@@ -64,6 +68,7 @@ class CallActivity : Activity(), CallUi {
     private var inThread = false                 // true while viewing a contact's chat thread
     private var threadContact: Contact? = null
     private var inAdmin = false                  // true while the admin panel is open (so Back returns to the list)
+    private var adminKey: String? = null         // cached admin key for this session so Refresh never re-asks
     private var busy: AlertDialog? = null
     private var pendingVideo = false
     private var startedAt = 0L
@@ -78,6 +83,7 @@ class CallActivity : Activity(), CallUi {
         window.addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
             or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         mgr.ui = this
+        askNotifPermission()   // Android 13+: without this, incoming/missed-call notifications never show
         val incoming = intent?.getBooleanExtra("incoming", false) == true
         // App lock: ask for the phone's unlock before showing anything (but never block an incoming call)
         if (!incoming && !mgr.inCall && AppLock.enabled(this) && !AppLock.unlocked) showLocked() else enterApp()
@@ -137,7 +143,10 @@ class CallActivity : Activity(), CallUi {
             return
         }
         if (gc.inGroup) { moveTaskToBack(true); return }   // conference keeps running in the background
-        @Suppress("DEPRECATION") super.onBackPressed()
+        if (inThread) { listScreen(); return }             // from a chat thread → contacts list
+        // On the main list: Back (incl. side-swipe) must NOT close SK Call — background it like WhatsApp,
+        // so "Available for calls" keeps running and incoming calls still reach this phone.
+        moveTaskToBack(true)
     }
 
     override fun onResume() {
@@ -186,6 +195,8 @@ class CallActivity : Activity(), CallUi {
         }
         root.addView(sw, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
 
+        val missed = vm.missedCount()
+        root.addView(card("📞  Call log" + if (missed > 0) "  ($missed missed)" else "", "Saari calls — aayi, ki, aur missed (red). Tap karke wapas call.") { callLog() })
         root.addView(card("👥  Group call (2–8 bande ek saath)", if (gc.inGroup) "Jaari: ${gc.groupName} — tap karke khole" else "Ek group code se sab milkar baat karein") { groupCallScreen() })
         val unread = vm.unplayedCount()
         root.addView(card("🎤  Voice messages" + if (unread > 0) "  ($unread nayi)" else "", "Sunein · ek ya kai logon ko bhejein") { voiceInbox() })
@@ -301,12 +312,67 @@ class CallActivity : Activity(), CallUi {
             .setNegativeButton("Cancel", null).show()
     }
 
+    // ============================================================== call log (all calls, one tab)
+    private fun callLog() {
+        inThread = false; inAdmin = false
+        val contacts = loadContacts()
+        val calls = vm.listCalls()
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(8), dp(8), dp(8), dp(16)) }
+        if (calls.length() == 0)
+            list.addView(tv("Abhi koi call nahi. Jab aap call karenge ya aap ko call aayegi, yahan log banega.", 14f, waSub()).apply { setPadding(dp(10), dp(16), dp(10), dp(10)) })
+        for (i in 0 until calls.length()) {
+            val o = calls.getJSONObject(i)
+            val handle = o.optString("to").ifBlank { o.optString("from") }
+            val name = contacts.firstOrNull { it.handle == handle }?.name?.ifBlank { handle } ?: handle
+            val out = o.optString("dir") == "out"
+            val missed = o.optBoolean("missed")
+            val video = o.optString("call") == "video"
+            val dur = o.optInt("dur")
+            val icon = if (video) "📹" else "📞"
+            val arrow = if (out) "↗" else "↙"
+            val head = when { missed -> if (video) "Missed video call" else "Missed call"; out -> "Outgoing"; else -> "Incoming" }
+            val tail = if (dur > 0) "  ·  ${dur / 60}:${"%02d".format(dur % 60)}" else ""
+            val color = if (missed) Color.parseColor("#F15C6D") else Color.parseColor("#E9EDEF")
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; isClickable = true
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+            }
+            row.addView(avatar(name, 44))
+            val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            info.addView(tv(name, 16f, color, bold = true))
+            info.addView(tv("$icon $arrow  $head$tail  ·  ${timeShort(o.optLong("ts"))}", 12f, if (missed) color else waSub()))
+            row.addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            // call-back buttons (voice / video)
+            row.addView(Button(this).apply { text = "📞"; textSize = 18f; isAllCaps = false; background = null
+                setOnClickListener { val c = contacts.firstOrNull { it.handle == handle } ?: Contact(handle, name, ""); pendingVideo = false; startCall(c) } })
+            row.addView(Button(this).apply { text = "🎥"; textSize = 18f; isAllCaps = false; background = null
+                setOnClickListener { val c = contacts.firstOrNull { it.handle == handle } ?: Contact(handle, name, ""); pendingVideo = true; startCall(c) } })
+            list.addView(row)
+        }
+        vm.markCallsSeen()   // opening the log clears the missed badge
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A"))
+            addView(topBar("📞 Call log", "← Wapis") { listScreen() })
+            addView(ScrollView(this@CallActivity).apply { addView(list) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        }
+        setContentView(col)
+    }
+
     private fun conferenceScreen() {
         inThread = false; inAdmin = false
         confTiles.clear(); confWrap.clear(); confNames.clear()
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(14), dp(14), dp(14), dp(14)) }
-        root.addView(tv("👥 Conference", 22f, bold = true))
-        root.addView(tv("Sab end-to-end encrypted. Video on karein to har banda apni alag tile mein (upar-neeche).", 12f, Color.LTGRAY).apply { setPadding(0, dp(4), 0, dp(8)) })
+        // header: a real Back arrow so the user can always leave the conference and return to the normal
+        // (1:1 / list) screen — this is the "wapas normal calling par aa jaye" button.
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            addView(Button(this@CallActivity).apply { text = "←"; textSize = 20f; setTextColor(Color.WHITE); isAllCaps = false; background = null
+                setOnClickListener { leaveConference() } })
+            addView(tv("👥 Conference", 22f, bold = true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        })
+        confStatus = tv("Jurr rahe hain… doosre logon ka intezaar", 12f, Color.parseColor("#93c5fd")).apply { setPadding(0, dp(4), 0, dp(8)) }
+        root.addView(confStatus)
 
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         confBox = box
@@ -327,7 +393,7 @@ class CallActivity : Activity(), CallUi {
         }
         val swBtn = iconBtn("🔄") { gc.switchCamera() }
         val addBtn = iconBtn("👥") { conferencePicker() }
-        val leaveBtn = iconBtn("📞", "#dc2626") { gc.ui = null; gc.leave(this); listScreen() }
+        val leaveBtn = iconBtn("📞", "#dc2626") { leaveConference() }
         controls.addView(muteBtn, lp()); controls.addView(spkBtn, lp()); controls.addView(vidBtn, lp())
         controls.addView(swBtn, lp()); controls.addView(addBtn, lp()); controls.addView(leaveBtn, lp())
         root.addView(controls)
@@ -344,6 +410,22 @@ class CallActivity : Activity(), CallUi {
             override fun onVideoStopped(id: Int) { main.post { confTiles[id]?.setImageBitmap(null) } }
         }
         renderConfMembers(emptyList())
+        // If nobody else joins within 30s the conference effectively didn't connect — tell the user and
+        // let them go back to normal calling instead of being stuck on an empty "2nd screen".
+        confWatchdog?.let { main.removeCallbacks(it) }
+        val w = Runnable {
+            if (confBox != null && confTiles.isEmpty())
+                confStatus?.text = "Abhi koi aur nahi jura. ← se wapas aa kar normal call karein, ya 👥 se logon ko bulayein."
+        }
+        confWatchdog = w; main.postDelayed(w, 30_000)
+    }
+
+    /** Leave the conference cleanly and return to the normal contacts/list screen. */
+    private fun leaveConference() {
+        confWatchdog?.let { main.removeCallbacks(it) }; confWatchdog = null
+        gc.ui = null
+        try { gc.leave(this) } catch (e: Exception) {}
+        listScreen()
     }
 
     private fun ensureConfTile(id: Int, name: String): ImageView {
@@ -370,6 +452,11 @@ class CallActivity : Activity(), CallUi {
         val present = l.map { it.id }.toSet()
         val gone = confTiles.keys.filter { it !in present }
         for (id in gone) { confWrap[id]?.let { box.removeView(it) }; confTiles.remove(id); confWrap.remove(id); confNames.remove(id) }
+        // status line + watchdog: as soon as someone else is in, stop warning about an empty conference
+        if (l.isNotEmpty()) {
+            confWatchdog?.let { main.removeCallbacks(it) }; confWatchdog = null
+            confStatus?.text = "Conference · ${l.size} + aap"
+        }
     }
 
     private fun groupJoinForm() {
@@ -456,16 +543,23 @@ class CallActivity : Activity(), CallUi {
 
     // ============================================================== admin panel (app owner only)
     private fun adminPanel() {
+        // Refresh / re-entry within the same session reuses the key the owner already typed — so it does
+        // NOT ask for the admin code again every time (the user's complaint). Back/logout clears it.
+        adminKey?.let { openAdmin(it); return }
         ask("Admin key", true, "Sirf aap ke paas — pehli baar jo dalen wahi set ho jayegi") { key ->
             if (key.length < 6) { toast("Admin key kam az kam 6 characters"); return@ask }
-            showBusy("Khol rahe hain…")
-            net.execute {
-                val users = acct.adminList(key)
-                main.post {
-                    hideBusy()
-                    if (users == null) toast("Admin key galat ya relay se raabta nahi")
-                    else adminListScreen(key, users)
-                }
+            openAdmin(key)
+        }
+    }
+
+    private fun openAdmin(key: String) {
+        showBusy("Khol rahe hain…")
+        net.execute {
+            val users = acct.adminList(key)
+            main.post {
+                hideBusy()
+                if (users == null) { adminKey = null; toast("Admin key galat ya relay se raabta nahi") }
+                else { adminKey = key; adminListScreen(key, users) }
             }
         }
     }
@@ -475,12 +569,15 @@ class CallActivity : Activity(), CallUi {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
         root.addView(bigBtn("← Wapis", "#1F2C34") { adminBack() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
         root.addView(tv("🛠 Admin — SK Call users", 20f, bold = true))
-        root.addView(tv("Kaun log aapki app use kar rahe hain. Activate/Block aapki permission se.", 12f, Color.LTGRAY).apply { setPadding(0, dp(4), 0, dp(10)) })
+        root.addView(tv("Kaun log aapki app use kar rahe hain. 🟢 online abhi · ⚪ offline. Activate/Block/Delete aapki permission se.", 12f, Color.LTGRAY).apply { setPadding(0, dp(4), 0, dp(10)) })
         root.addView(bigBtn("⟳ Refresh", "#1F2C34") { adminPanel() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
         if (users.length() == 0) root.addView(tv("Abhi koi user nahi.", 14f, Color.LTGRAY))
+        val now = System.currentTimeMillis()
         for (i in 0 until users.length()) {
             val u = users.getJSONObject(i)
             val h = u.optString("handle"); val nm = u.optString("name"); val active = u.optBoolean("active")
+            val lastSeen = u.optLong("lastSeen", 0L)
+            val online = lastSeen > 0 && now - lastSeen < 150_000   // seen within ~2.5 min = online now
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                 background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.parseColor("#111B21")) }
@@ -488,24 +585,49 @@ class CallActivity : Activity(), CallUi {
                 setPadding(dp(14), dp(12), dp(14), dp(12))
             }
             val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            info.addView(tv("${nm.ifBlank { h }}  ·  ${if (active) "🟢 Active" else "🔴 Blocked"}", 16f))
-            info.addView(tv("SK ID $h", 12f, Color.LTGRAY))
+            info.addView(tv("${if (online) "🟢" else "⚪"} ${nm.ifBlank { h }}  ·  ${if (active) "Active" else "🔴 Blocked"}", 16f))
+            info.addView(tv("SK ID $h  ·  ${if (online) "online abhi" else if (lastSeen > 0) "aakhri bar " + agoShort(now - lastSeen) else "kabhi online nahi"}", 12f, Color.LTGRAY))
             row.addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             row.addView(chip(if (active) "Block" else "Activate") {
                 showBusy("…")
                 net.execute {
                     val ok = acct.adminSetActive(key, h, !active)
-                    main.post { hideBusy(); if (!ok) toast("Nahi ho saka"); else { toast(if (!active) "Activate ho gaya" else "Block ho gaya"); net.execute { val u2 = acct.adminList(key); main.post { if (u2 != null) adminListScreen(key, u2) } } } }
+                    main.post { hideBusy(); if (!ok) toast("Nahi ho saka"); else { toast(if (!active) "Activate ho gaya" else "Block ho gaya"); openAdmin(key) } }
                 }
+            })
+            row.addView(chip("Delete", "#dc2626") {
+                AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("Account delete?")
+                    .setMessage("${nm.ifBlank { h }} (SK ID $h) ka account mukammal delete ho jayega — iski voice-note mailbox bhi. Yeh SK ID dobara li ja sakegi. Aage barhein?")
+                    .setPositiveButton("Delete") { _, _ ->
+                        showBusy("Delete kar rahe hain…")
+                        net.execute {
+                            val ok = acct.adminDelete(key, h)
+                            main.post { hideBusy(); if (!ok) toast("Delete nahi ho saka"); else { toast("Account delete ho gaya"); openAdmin(key) } }
+                        }
+                    }
+                    .setNegativeButton("Rehne dein", null).show()
             })
             root.addView(row)
         }
         setContentView(ScrollView(this).apply { addView(root) })
     }
 
-    /** Leave the admin panel: back to the lock screen if this account itself is blocked, else the list. */
+    /** Short "kitni der pehle" label for the admin online list. */
+    private fun agoShort(ms: Long): String {
+        val s = ms / 1000
+        return when {
+            s < 90 -> "abhi abhi"
+            s < 3600 -> "${s / 60} min pehle"
+            s < 86400 -> "${s / 3600} ghante pehle"
+            else -> "${s / 86400} din pehle"
+        }
+    }
+
+    /** Leave the admin panel: back to the lock screen if this account itself is blocked, else the list.
+     *  Clears the cached admin key so the next entry asks for it again (but Refresh while inside does not). */
     private fun adminBack() {
-        inAdmin = false
+        inAdmin = false; adminKey = null
         if (acct.blockedCached()) lockedScreen("Aapka account owner ne block kar diya hai. Owner se baat karein.") else listScreen()
     }
 
@@ -861,9 +983,13 @@ class CallActivity : Activity(), CallUi {
                 main.post { hideBusy(); mgr.ui = this; mgr.startOutgoing(this, wireOf(conn), c.name.ifBlank { c.handle }, c.handle); callScreen() }
                 return@execute
             } catch (e: RemoteClient.RemoteError) {
-                // "offline" = peer not present in the call room → give a CALL-appropriate message, not the desktop one
-                last = if (e.code == "offline") "${c.name.ifBlank { c.handle }} abhi call ke liye online nahi.\n\nUn ke phone par SK Call khula ho aur “Available for calls” ON ho — phir dobara call karein. (Voice message abhi bhi bhej sakte hain — woh baad mein mil jayega.)" else e.message
-            } catch (e: Throwable) { last = e.message ?: e.javaClass.simpleName }
+                // Tell apart "MERA apna net band" from "saamne wala offline" so the message isn't misleading.
+                last = when {
+                    !hasInternet() -> "Aap ke phone ka internet band lag raha hai.\n\nWi-Fi ya mobile data on karein, phir dobara call karein."
+                    e.code == "offline" -> "${c.name.ifBlank { c.handle }} abhi call ke liye online nahi.\n\nUn ke phone par SK Call khula ho aur “Available for calls” ON ho — phir dobara call karein. (Voice message abhi bhi bhej sakte hain — woh baad mein mil jayega.)"
+                    else -> e.message
+                }
+            } catch (e: Throwable) { last = if (!hasInternet()) "Aap ke phone ka internet band lag raha hai. Wi-Fi/data on karke dobara koshish karein." else (e.message ?: e.javaClass.simpleName) }
             main.post {
                 hideBusy()
                 dlg().setTitle("Call na ho saki").setMessage(last ?: "Woh abhi call ke liye online nahi.\n\nUn ke phone par SK Call → “Available for calls” on hona chahiye.")
@@ -1177,13 +1303,44 @@ class CallActivity : Activity(), CallUi {
         }
     }
 
+    /** Android 13+ needs explicit permission to post notifications. Without it, the incoming-call and
+     *  missed-call notices silently never appear ("kabhi aati hai kabhi nahi"). Ask once, up front. */
+    private fun askNotifPermission() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            try { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 93) } catch (e: Exception) {}
+        }
+    }
+
+    /** Does this phone actually have internet right now? Used to show the right reason when a call fails. */
+    private fun hasInternet(): Boolean = try {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        if (Build.VERSION.SDK_INT >= 23) {
+            val n = cm.activeNetwork ?: return false
+            val c = cm.getNetworkCapabilities(n) ?: return false
+            c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } else @Suppress("DEPRECATION") (cm.activeNetworkInfo?.isConnected == true)
+    } catch (e: Exception) { true }   // unknown → don't wrongly blame the user's net
+
     private fun fmtDur(ms: Long): String { val s = ms / 1000; return "%d:%02d".format(s / 60, s % 60) }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun toast(s: String) = android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_SHORT).show()
     private fun dlg() = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-    private fun showBusy(msg: String) { hideBusy(); busy = dlg().setMessage(msg).setCancelable(false).show() }
-    private fun hideBusy() { try { busy?.dismiss() } catch (e: Exception) {}; busy = null }
+    private var busyWatchdog: Runnable? = null
+    private fun showBusy(msg: String) {
+        hideBusy()
+        // Cancelable so a hung network never traps the user; a watchdog also auto-closes it after 22s
+        // (longer than the relay's own 15s read timeout) and tells them to try again — this is what
+        // stops "Login ho raha hai…" sticking on screen forever when the connection stalls.
+        busy = dlg().setMessage(msg).setCancelable(true).show()
+        val w = Runnable { if (busy != null) { hideBusy(); toast("Net dheema/band lag raha hai — dobara koshish karein") } }
+        busyWatchdog = w; main.postDelayed(w, 22_000)
+    }
+    private fun hideBusy() {
+        busyWatchdog?.let { main.removeCallbacks(it) }; busyWatchdog = null
+        try { busy?.dismiss() } catch (e: Exception) {}; busy = null
+    }
 
     private fun tv(s: String, size: Float, color: Int = Color.parseColor("#E9EDEF"), bold: Boolean = false) = TextView(this).apply {
         text = s; textSize = size; setTextColor(color); if (bold) setTypeface(typeface, Typeface.BOLD)
@@ -1232,9 +1389,9 @@ class CallActivity : Activity(), CallUi {
         setOnClickListener { onClick() }
     }
 
-    private fun chip(label: String, onClick: (View) -> Unit) = Button(this).apply {
+    private fun chip(label: String, color: String = "#1F2C34", onClick: (View) -> Unit) = Button(this).apply {
         text = label; textSize = 14f; setTextColor(Color.WHITE); isAllCaps = false
-        background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Color.parseColor("#1F2C34")) }
+        background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Color.parseColor(color)) }
         setPadding(dp(14), dp(8), dp(14), dp(8)); setOnClickListener(onClick)
         (layoutParams as? LinearLayout.LayoutParams)?.marginEnd = dp(8)
     }
