@@ -407,8 +407,8 @@ class RemoteActivity : Activity() {
             bar.addView(chip("◀ Back") { key("back") })
             bar.addView(chip("⬤ Home") { key("home") })
             bar.addView(chip("▢ Apps") { key("recents") })
-            bar.addView(chip("📁 Files") { filesDialog() })
         }
+        bar.addView(chip("📁 Files") { filesDialog() })   // browse + copy files from a phone OR a computer
         bar.addView(chip("⚙ Quality") { qualityDialog() })
         bar.addView(chip("❓") { gestureHelp() })
         bar.addView(text(info.name, 13f, Color.LTGRAY).apply { setPadding(dp(8), 0, dp(8), 0); maxLines = 1 })

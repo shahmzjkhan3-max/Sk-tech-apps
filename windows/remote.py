@@ -50,7 +50,7 @@ DISCOVERY_PORT = 47391
 MAGIC = b"SKR1"
 INFO = b"SK Remote v1"
 MAX_FRAME = 8 * 1024 * 1024
-T_JSON, T_JPEG, T_AUDIO = 1, 2, 3  # audio = rate (4 bytes BE) + channels (1) + 16-bit PCM
+T_JSON, T_JPEG, T_AUDIO, T_FILE = 1, 2, 3, 4  # audio = rate (4 bytes BE) + channels (1) + 16-bit PCM; file = raw bytes
 WINDOWS = sys.platform == "win32"
 
 
@@ -653,6 +653,83 @@ class RemoteServer:
                 inp.key(str(m.get("k", "")), [str(k) for k in m.get("mods", [])])
             elif t == "text":
                 inp.text(str(m.get("s", ""))[:2000])
+            elif t == "ls":
+                s.ch.send_json(self._list_dir(m.get("path", "")))
+            elif t == "get":
+                self._send_file(s, m.get("path", ""))
+
+    # ---------------------------------------------------------------- browse + pull files from this computer
+    @staticmethod
+    def _quick_roots():
+        """Top-level entries the phone sees first: every drive, plus the handy user folders."""
+        entries = []
+        home = os.path.expanduser("~")
+        for nm in ("Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music"):
+            p = os.path.join(home, nm)
+            if os.path.isdir(p):
+                entries.append({"name": nm, "path": p, "dir": True, "size": 0})
+        if WINDOWS:
+            try:
+                mask = ctypes.windll.kernel32.GetLogicalDrives()
+                for i in range(26):
+                    if mask & (1 << i):
+                        d = f"{chr(65 + i)}:\\"
+                        entries.append({"name": d, "path": d, "dir": True, "size": 0})
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            entries.append({"name": "/", "path": "/", "dir": True, "size": 0})
+        return entries
+
+    def _list_dir(self, path):
+        path = (path or "").strip()
+        if not path:
+            return {"t": "ls", "roots": True, "up": "", "path": "", "entries": self._quick_roots()}
+        try:
+            if not os.path.isdir(path):
+                return {"t": "ls", "roots": False, "up": "", "path": path, "entries": [], "error": "Folder not available"}
+            entries = []
+            with os.scandir(path) as it:
+                for e in it:
+                    try:
+                        is_dir = e.is_dir()
+                        size = 0 if is_dir else e.stat().st_size
+                    except Exception:  # noqa: BLE001 - unreadable entry (permission): skip it
+                        continue
+                    entries.append({"name": e.name, "path": e.path, "dir": is_dir, "size": size})
+            entries.sort(key=lambda x: (not x["dir"], x["name"].lower()))
+            parent = os.path.dirname(path.rstrip("\\/"))
+            # at a drive root (C:\) there is no higher folder → "" sends the phone back to the roots list
+            up = "" if (parent == path or not parent or (WINDOWS and len(path.rstrip("\\/")) <= 2)) else parent
+            return {"t": "ls", "roots": False, "up": up, "path": path, "entries": entries}
+        except PermissionError:
+            return {"t": "ls", "roots": False, "up": "", "path": path, "entries": [], "error": "No permission to open this folder"}
+        except Exception as e:  # noqa: BLE001
+            return {"t": "ls", "roots": False, "up": "", "path": path, "entries": [], "error": f"Could not open: {type(e).__name__}"}
+
+    def _send_file(self, s, path):
+        try:
+            if not path or not os.path.isfile(path):
+                s.ch.send_json({"t": "err", "msg": "File not available"})
+                return
+            size = os.path.getsize(path)
+            if size > 4 * 1024 * 1024 * 1024:
+                s.ch.send_json({"t": "err", "msg": "File too big"})
+                return
+            name = os.path.basename(path)
+            s.ch.send_json({"t": "file", "name": name, "size": size})
+            with open(path, "rb") as f:
+                while s.alive:
+                    chunk = f.read(256 * 1024)
+                    if not chunk:
+                        break
+                    s.ch.send(T_FILE, chunk)
+            s.ch.send_json({"t": "fileEnd", "name": name})
+        except Exception:  # noqa: BLE001
+            try:
+                s.ch.send_json({"t": "err", "msg": "Could not send the file"})
+            except Exception:  # noqa: BLE001
+                pass
 
     @staticmethod
     def _point(s, m):
