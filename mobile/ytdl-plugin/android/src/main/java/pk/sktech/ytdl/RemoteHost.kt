@@ -235,7 +235,8 @@ class RemoteHost(
 
             if (hello.optString("intent") == "call") {
                 // A voice/video call, not screen control — hand the encrypted channel to the call layer.
-                CallManager.get(ctx).onIncoming(ctx, ch, vName, hex(vStatic))
+                // Pass the caller's SK ID (handle) so the callee shows the saved contact name (caller ID).
+                CallManager.get(ctx).onIncoming(ctx, ch, vName, hex(vStatic), hello.optString("from"))
                 return
             }
 

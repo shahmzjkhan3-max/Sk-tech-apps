@@ -78,14 +78,14 @@ class CallManager private constructor() {
     val isIncoming get() = session?.incoming == true
 
     // ---------- incoming (callee side, called from RemoteHost.serve — blocks until the call ends) ----------
-    fun onIncoming(ctx: Context, ch: RemoteHost.HostChannel, peerName: String, peerPubHex: String = "") {
+    fun onIncoming(ctx: Context, ch: RemoteHost.HostChannel, peerName: String, peerPubHex: String = "", fromHandle: String = "") {
         if (session != null) { try { ch.sendJson(JSONObject().put("t", "busy")); ch.close() } catch (e: Exception) {} ; return }
-        // file the call log against the caller's SK ID: resolve it from their (pinned) public key so it
-        // lands in the right contact thread even though the on-wire name is just a display name.
-        val handle = resolveHandle(ctx, peerPubHex, peerName)
-        // Show WHO is calling: prefer the saved contact's name, then their SK ID, then the on-wire name —
-        // so the callee never sees a blank "Incoming call —" and knows who it is.
-        val shownName = resolveName(ctx, peerPubHex, handle, peerName)
+        // Caller's SK ID: prefer the handle the caller sent, then match their pinned public key, then the
+        // on-wire name. This lands the call log in the right thread and drives the caller-ID name below.
+        val handle = fromHandle.ifBlank { resolveHandle(ctx, peerPubHex, peerName) }
+        // Show WHO is calling: saved contact's name (caller ID) → their SK ID → the on-wire name. We pass
+        // the SK ID as the fallback (not the phone's device model), so it's never a confusing name.
+        val shownName = resolveName(ctx, peerPubHex, handle, handle.ifBlank { peerName })
         val s = CallSession(ctx.applicationContext, wireOf(ch), shownName, incoming = true, mgr = this, peerHandle = handle)
         session = s
         CallService.start(ctx, "Incoming call from $shownName")

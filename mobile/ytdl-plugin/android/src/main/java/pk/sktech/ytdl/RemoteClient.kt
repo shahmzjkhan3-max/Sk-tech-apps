@@ -457,7 +457,11 @@ class RemoteClient(private val ctx: Context) {
             val okm = hkdf(MessageDigest.getInstance("SHA-256").digest(phoneHello + compHello), ikm, INFO, 68)
             val conn = Connection(link, okm.copyOfRange(0, 32), okm.copyOfRange(32, 64))
             val code = "%06d".format((ByteBuffer.wrap(okm, 64, 4).int.toLong() and 0xffffffffL) % 1_000_000)
-            conn.send(JSONObject().put("t", "hello").put("pw", password ?: "").put("intent", intent))
+            // Tell the far side who is calling by SK ID (handle). The callee matches this to a saved
+            // contact to show the RIGHT caller name (caller ID), and uses it as the fallback name too —
+            // so an incoming call never shows a device model instead of the person's saved name.
+            val myHandle = ctx.getSharedPreferences("sk_acct", Context.MODE_PRIVATE).getString("handle", "") ?: ""
+            conn.send(JSONObject().put("t", "hello").put("pw", password ?: "").put("intent", intent).put("from", myHandle))
             while (true) {
                 val m = conn.recvJson()
                 when (m.optString("t")) {
