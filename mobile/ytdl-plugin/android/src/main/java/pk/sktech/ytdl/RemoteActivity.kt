@@ -120,28 +120,35 @@ class RemoteActivity : Activity() {
         val acc = RemoteInputService.available()
         val hasPw = RemoteHost.hasPassword(this)
         val sk = RemoteClient.prettyId(RemoteHost.skIdOf(this))
-        val msg = StringBuilder()
-        msg.append("This phone's SK ID: $sk\n\n")
-        msg.append(if (hasPw) "✓ Password is set\n" else "✗ No password yet\n")
-        msg.append(if (acc) "✓ Control is allowed (Accessibility on)\n" else "✗ Control not allowed yet (Accessibility off) — you could see the screen but not tap\n")
-        msg.append(if (on) "✓ Sharing is ON\n" else "✗ Sharing is OFF\n")
-        msg.append("\nThe phone must be unlocked to be controlled. A notification always shows while it is shared.")
-        val items = arrayListOf<String>()
-        items.add(if (hasPw) "✏ Change password" else "🔑 Set password")
-        items.add("🖐 Allow control (Accessibility settings)")
-        items.add(if (on) "⏹ Stop sharing this phone" else "▶ Start sharing this phone")
-        dlg().setTitle("📱 Let another phone control this one").setMessage(msg.toString())
-            .setItems(items.toTypedArray()) { _, i ->
-                when (i) {
-                    0 -> ask("Remote password for this phone", "", true, hint = "at least 4 characters") { pw ->
-                        if (pw.length < 4) toast("Password must be at least 4 characters") else { RemoteHost.setPassword(this, pw); toast("Password saved"); hostDialog() }
-                    }
-                    1 -> { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); toast("Find “SK Downloader” and turn it on") }
-                    2 -> if (on) { RemoteHost.setEnabled(this, false); RemoteHostService.stop(this); toast("Sharing stopped"); showList() }
-                         else if (!hasPw) toast("Set a password first")
-                         else startHost()
-                }
-            }.setNegativeButton("Close", null).show()
+        // NOTE: a plain AlertDialog cannot show BOTH a message AND setItems() — the message hides the
+        // list, so the action buttons used to vanish. Build the whole thing as a custom view instead.
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        box.addView(text("This phone's SK ID:", 13f, Color.LTGRAY))
+        box.addView(text(sk, 22f, Color.WHITE, bold = true).apply { setPadding(0, dp(2), 0, dp(10)) })
+        box.addView(text((if (hasPw) "✓ Password is set" else "✗ No password yet") + "\n" +
+            (if (acc) "✓ Control is allowed (Accessibility on)" else "✗ Control not allowed yet — you can see the screen but not tap") + "\n" +
+            (if (on) "✓ Sharing is ON" else "✗ Sharing is OFF"), 14f, Color.LTGRAY).apply { setPadding(0, 0, 0, dp(10)) })
+
+        val holder = ScrollView(this).apply { addView(box) }
+        val d = dlg().setTitle("📱 Let another phone control this one").setView(holder).setNegativeButton("Close", null).create()
+
+        box.addView(row(if (hasPw) "✏  Change password" else "🔑  Set password", "Another phone needs this to connect") {
+            d.dismiss()
+            ask("Remote password for this phone", "", true, hint = "at least 4 characters") { pw ->
+                if (pw.length < 4) toast("Password must be at least 4 characters") else { RemoteHost.setPassword(this, pw); toast("Password saved"); hostDialog() }
+            }
+        })
+        box.addView(row("🖐  Allow control (Accessibility)", if (acc) "On" else "Needed only to let the other phone tap") {
+            d.dismiss()
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); toast("Find “SK Downloader” and turn it on")
+        })
+        box.addView(row(if (on) "⏹  Stop sharing this phone" else "▶  Start sharing this phone", if (on) "Sharing is ON now" else "Turn ON so the other phone can connect") {
+            if (on) { RemoteHost.setEnabled(this, false); RemoteHostService.stop(this); toast("Sharing stopped"); d.dismiss(); showList() }
+            else if (!hasPw) toast("Set a password first")
+            else { d.dismiss(); startHost() }
+        })
+        box.addView(text("\nThe phone must be unlocked to be controlled. A notification always shows while it is shared.", 12f, Color.LTGRAY))
+        d.show()
     }
 
     private fun startHost() {
