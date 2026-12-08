@@ -203,6 +203,9 @@ class CallManager private constructor() {
     fun startVideo(ctx: Context, front: Boolean) = session?.startVideo(ctx, front)
     fun stopVideo() = session?.stopVideo()
     fun switchCamera() = session?.switchCamera()
+    /** Toggle mic noise-cancellation / echo-cancel for the live call. */
+    fun setNoiseCancel(on: Boolean) { session?.setNoiseCancel(on) }
+    val noiseCancelOn get() = session?.noiseCancel ?: true
     val videoOn get() = session?.videoOn == true
     /**
      * Route the call audio (call-scoped only — never changes the phone's saved settings).
@@ -211,6 +214,7 @@ class CallManager private constructor() {
      *                (routes on its own), else the earpiece.
      */
     fun setSpeaker(ctx: Context, on: Boolean) {
+        session?.setSpeakerLoud(on)   // loudspeaker → software volume boost on playback
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         try {
             // API 31+: setCommunicationDevice is the reliable path — it connects Bluetooth
@@ -331,6 +335,16 @@ class CallSession(
     private var aec: AcousticEchoCanceler? = null
     private var ns: NoiseSuppressor? = null
     private var agc: AutomaticGainControl? = null
+    // loudspeaker software boost (hardware loudspeaker volume alone is weak for voice-comm streams)
+    @Volatile var speakerLoud = false
+    // mic noise cancellation / echo cancel — user-toggleable; ON by default
+    @Volatile var noiseCancel = true
+    fun setSpeakerLoud(on: Boolean) { speakerLoud = on }
+    fun setNoiseCancel(on: Boolean) {
+        noiseCancel = on
+        try { ns?.enabled = on } catch (e: Exception) {}
+        try { aec?.enabled = on } catch (e: Exception) {}
+    }
     private var camera: CameraCapture? = null
     @Volatile private var latestVideo: ByteArray? = null
     private var videoThread: Thread? = null
@@ -345,10 +359,10 @@ class CallSession(
         // is what keeps the DELAY low: if frames ever arrive in a burst (after a network stall) we drop
         // the oldest so the talk stays close to real time instead of running a second behind.
         const val MAX_PLAY_FRAMES = 8       // ~320 ms max backlog (was 32 → ~1.3 s of lag)
-        const val VIDEO_WINDOW = 2          // frames allowed in flight before we wait for the far phone's ack
-        const val Q_MIN = 22                // worst JPEG quality on a very slow link (still readable)
-        const val Q_START = 40              // start mid so the first frames are light; adapts up on a fast link
-        const val Q_MAX = 70                // best JPEG quality when the link keeps up
+        const val VIDEO_WINDOW = 3          // frames allowed in flight before we wait for the far phone's ack (3 = smoother, less "ruk ruk")
+        const val Q_MIN = 25                // worst JPEG quality on a very slow link (still readable)
+        const val Q_START = 48              // start mid so the first frames are light; adapts up on a fast link
+        const val Q_MAX = 80                // best JPEG quality when the link keeps up (clearer, less "phata")
         val T_AUDIO = RemoteClient.T_AUDIO
         val T_JPEG = RemoteClient.T_JPEG
         val T_JSON = RemoteClient.T_JSON
@@ -562,8 +576,8 @@ class CallSession(
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, RATE * 2 / 2))
                 val id = rec.audioSessionId
                 // create AND keep these (stored in fields) so the echo canceller stays on for the call
-                try { if (AcousticEchoCanceler.isAvailable()) aec = AcousticEchoCanceler.create(id)?.apply { enabled = true } } catch (e: Exception) {}
-                try { if (NoiseSuppressor.isAvailable()) ns = NoiseSuppressor.create(id)?.apply { enabled = true } } catch (e: Exception) {}
+                try { if (AcousticEchoCanceler.isAvailable()) aec = AcousticEchoCanceler.create(id)?.apply { enabled = noiseCancel } } catch (e: Exception) {}
+                try { if (NoiseSuppressor.isAvailable()) ns = NoiseSuppressor.create(id)?.apply { enabled = noiseCancel } } catch (e: Exception) {}
                 try { if (AutomaticGainControl.isAvailable()) agc = AutomaticGainControl.create(id)?.apply { enabled = true } } catch (e: Exception) {}
                 rec.startRecording()
                 val buf = ByteArray(640 * 2)  // ~40 ms at 16 kHz mono
@@ -581,6 +595,19 @@ class CallSession(
         recordThread = t; t.isDaemon = true; t.start()
     }
 
+    /** Multiply PCM16 little-endian samples in place by [gain], clipping to the 16-bit range. */
+    private fun amplify(buf: ByteArray, gain: Float) {
+        var i = 0
+        while (i + 1 < buf.size) {
+            var s = (buf[i].toInt() and 0xFF) or (buf[i + 1].toInt() shl 8)   // signed 16-bit
+            s = (s * gain).toInt()
+            if (s > 32767) s = 32767 else if (s < -32768) s = -32768
+            buf[i] = (s and 0xFF).toByte()
+            buf[i + 1] = ((s shr 8) and 0xFF).toByte()
+            i += 2
+        }
+    }
+
     // ---------- far phone → speaker ----------
     private fun startPlayback() {
         if (playThread != null) return
@@ -594,6 +621,7 @@ class CallSession(
                     .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                     .setBufferSizeInBytes(maxOf(min, 640 * 2 * 3)).setTransferMode(AudioTrack.MODE_STREAM).build()
+                try { track.setVolume(AudioTrack.getMaxVolume()) } catch (e: Exception) {}   // play at full track volume
                 track.play()
                 // Adaptive jitter buffer: wait for a small cushion before playing, and re-fill whenever the
                 // network runs dry — this is what turns "ruk-ruk" (stuttering) audio into smooth speech on a
@@ -607,6 +635,9 @@ class CallSession(
                     }
                     val p = playQ.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS)
                     if (p == null) { filling = true; continue }   // ran dry → rebuild the cushion before resuming
+                    // Loudspeaker ki aawaz kam aati thi: on loudspeaker apply a software gain (~2.2x) to the
+                    // decoded PCM16 so it is clearly louder, with hard clipping so it never wraps/distorts.
+                    if (speakerLoud) amplify(p, 2.2f)
                     track.write(p, 0, p.size)
                 }
             } catch (e: Exception) {

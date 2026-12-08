@@ -63,10 +63,15 @@ class CameraCapture(
             val id = pickCamera() ?: return
             val ch = mgr.getCameraCharacteristics(id)
             sensorRot = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
-            // pick a small size the camera actually supports (keeps bandwidth low)
+            // pick a size the camera supports that is CLEAR enough but still light on bandwidth.
+            // (Earlier this chose the SMALLEST size, which looked pixelated/"phata hua" on a big
+            //  screen.) Target ~480x360; pick the supported size whose area is closest to that.
             val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val sizes = map?.getOutputSizes(ImageFormat.YUV_420_888)?.toList() ?: emptyList()
-            val size = sizes.filter { it.width in 240..720 && it.height in 180..720 }.minByOrNull { it.width * it.height }
+            val targetArea = 480 * 360
+            val size = sizes.filter { it.width in 320..960 && it.height in 240..960 }
+                .minByOrNull { Math.abs(it.width * it.height - targetArea) }
+                ?: sizes.filter { it.width in 240..1280 }.minByOrNull { Math.abs(it.width * it.height - targetArea) }
                 ?: sizes.minByOrNull { it.width * it.height }
             val w = size?.width ?: 640; val h = size?.height ?: 480
             val ir = ImageReader.newInstance(w, h, ImageFormat.YUV_420_888, 2)

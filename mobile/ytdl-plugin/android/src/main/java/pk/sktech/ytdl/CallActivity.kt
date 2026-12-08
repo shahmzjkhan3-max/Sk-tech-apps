@@ -196,6 +196,7 @@ class CallActivity : Activity(), CallUi {
         }
         root.addView(sw, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
 
+        root.addView(card("🔢  Dial pad", "Kisi bhi SK ID / number par seedha call karein") { dialPad() })
         val missed = vm.missedCount()
         root.addView(card("📞  Call log" + if (missed > 0) "  ($missed missed)" else "", "Saari calls — aayi, ki, aur missed (red). Tap karke wapas call.") { callLog() })
         root.addView(card("👥  Group call (2–8 bande ek saath)", if (gc.inGroup) "Jaari: ${gc.groupName} — tap karke khole" else "Ek group code se sab milkar baat karein") { groupCallScreen() })
@@ -728,6 +729,98 @@ class CallActivity : Activity(), CallUi {
         }
     }
 
+    /** Dial pad: type / tap any SK ID or mobile number and call directly. If it's a saved contact the
+     *  name shows; if not, a Save option appears so it can be added in one tap. */
+    private fun dialPad() {
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(16), dp(10), dp(16), dp(16)) }
+        root.addView(bigBtn("← Wapis", "#1F2C34") { listScreen() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(6) })
+        root.addView(tv("🔢 Dial pad", 22f, bold = true))
+
+        val display = EditText(this).apply {
+            hint = "SK ID ya number"; setHintTextColor(Color.GRAY); setTextColor(Color.WHITE); textSize = 24f
+            gravity = Gravity.CENTER; inputType = InputType.TYPE_CLASS_TEXT
+            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.parseColor("#111B21")) }
+            setPadding(dp(14), dp(16), dp(14), dp(16))
+        }
+        root.addView(display, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10); bottomMargin = dp(6) })
+
+        // live "saved name" / "not saved" hint under the display
+        val hint = tv("", 14f, waSub()).apply { gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(8)) }
+        root.addView(hint)
+        fun matchContact(): Contact? {
+            val id = SkAccount.canonId(display.text.toString()) ?: return null
+            return loadContacts().firstOrNull { it.handle == id }
+        }
+        fun refreshHint() {
+            val raw = display.text.toString().trim()
+            if (raw.isBlank()) { hint.text = ""; return }
+            val id = SkAccount.canonId(raw)
+            if (id == null) { hint.text = "⚠️ SK ID theek nahi"; hint.setTextColor(Color.parseColor("#f87171")); return }
+            val c = loadContacts().firstOrNull { it.handle == id }
+            if (c != null) { hint.text = "✔ ${c.name.ifBlank { c.handle }} (saved)"; hint.setTextColor(waGreen()) }
+            else { hint.text = "Yeh number save nahi — call ke baad Save kar sakte hain"; hint.setTextColor(waSub()) }
+        }
+        display.addTextChangedListener(object : android.text.TextWatcher {
+            override fun afterTextChanged(s: android.text.Editable?) { refreshHint() }
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+
+        // number keypad (1-9, *, 0, #) + backspace — for number-based IDs; username bhi type ho sakta hai
+        val keys = listOf("1","2","3","4","5","6","7","8","9","*","0","#")
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var rowk: LinearLayout? = null
+        keys.forEachIndexed { idx, k ->
+            if (idx % 3 == 0) { rowk = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; grid.addView(rowk, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) }) }
+            val b = TextView(this).apply {
+                text = k; textSize = 24f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+                background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Color.parseColor("#1F2C34")) }
+                setPadding(0, dp(16), 0, dp(16))
+                setOnClickListener { display.append(k) }
+            }
+            rowk!!.addView(b, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(4); marginEnd = dp(4) })
+        }
+        root.addView(grid, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+        root.addView(bigBtn("⌫  Mitao", "#1F2C34") {
+            val t = display.text.toString(); if (t.isNotEmpty()) display.setText(t.substring(0, t.length - 1)); display.setSelection(display.text.length)
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+
+        // helper: resolve the typed id into a Contact (saved or a fresh one) then act
+        fun dialedContact(): Contact? {
+            val id = SkAccount.canonId(display.text.toString()) ?: run { toast("SK ID theek nahi (username ya mobile number)"); return null }
+            if (id == acct.handle()) { toast("Ye to aap ki apni ID hai"); return null }
+            return matchContact() ?: Contact(id, "", "")
+        }
+
+        val callRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        callRow.addView(bigBtn("📞  Voice", "#16a34a") { dialedContact()?.let { pendingVideo = false; startCall(it) } },
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        callRow.addView(bigBtn("🎥  Video", "#2563eb") { dialedContact()?.let { pendingVideo = true; startCall(it) } },
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(6) })
+        root.addView(callRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+
+        root.addView(bigBtn("💾  Save contact", "#1F2C34") {
+            val id = SkAccount.canonId(display.text.toString()) ?: run { toast("SK ID theek nahi"); return@bigBtn }
+            if (id == acct.handle()) { toast("Ye to aap ki apni ID hai"); return@bigBtn }
+            if (loadContacts().any { it.handle == id }) { toast("Yeh pehle se saved hai"); return@bigBtn }
+            showBusy("Dhoond rahe hain…")
+            net.execute {
+                val found = acct.lookup(id)
+                main.post {
+                    hideBusy()
+                    ask("Naam (optional)", false, "Is contact ka naam") { nm ->
+                        val list = loadContacts().filter { it.handle != id }.toMutableList()
+                        list.add(Contact(id, nm.trim().ifBlank { found?.name?.ifBlank { id } ?: id }, found?.pub ?: ""))
+                        saveContacts(list)
+                        toast("Contact save ho gaya"); refreshHint()
+                    }
+                }
+            }
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+
+        setContentView(ScrollView(this).apply { addView(root); setBackgroundColor(Color.parseColor("#0B141A")) })
+    }
+
     /** WhatsApp-style per-contact conversation: this contact's voice messages, with call/record actions. */
     private fun contactThread(c: Contact, refresh: Boolean = true) {
         inThread = true; threadContact = c
@@ -832,15 +925,41 @@ class CallActivity : Activity(), CallUi {
 
     private fun contactMenu(c: Contact) {
         dlg().setTitle(c.name.ifBlank { c.handle })
-            .setItems(arrayOf("📞  Voice call", "🎥  Video call", "💬  Message", "🎤  Voice message bhejein", "🗑  Remove")) { _, i ->
+            .setItems(arrayOf("📞  Voice call", "🎥  Video call", "💬  Message", "🎤  Voice message bhejein", "✏️  Naam edit karein", "🗑  Delete karein")) { _, i ->
                 when (i) {
                     0 -> { pendingVideo = false; startCall(c) }
                     1 -> { pendingVideo = true; startCall(c) }
                     2 -> { pendingVideo = false; startCall(c) }
                     3 -> recordAndSend(listOf(c))
-                    4 -> { saveContacts(loadContacts().filter { it.handle != c.handle }); listScreen() }
+                    4 -> renameContact(c)
+                    5 -> {
+                        dlg().setTitle("Delete karein?")
+                            .setMessage("“${c.name.ifBlank { c.handle }}” ko contacts se hata dein?")
+                            .setPositiveButton("Delete") { _, _ -> saveContacts(loadContacts().filter { it.handle != c.handle }); listScreen() }
+                            .setNegativeButton("Cancel", null).show()
+                    }
                 }
             }.setNegativeButton("Cancel", null).show()
+    }
+
+    /** Rename a saved contact (updates the stored name, keeps handle + key). */
+    private fun renameContact(c: Contact) {
+        val input = EditText(this).apply {
+            setText(c.name); setSelection(c.name.length)
+            hint = "Naya naam"; setHintTextColor(Color.GRAY); setTextColor(Color.WHITE)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        dlg().setTitle("Naam edit karein")
+            .setView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(0)); addView(input) })
+            .setPositiveButton("Save") { _, _ ->
+                val newName = input.text.toString().trim()
+                val updated = loadContacts().map { if (it.handle == c.handle) Contact(it.handle, newName, it.pub) else it }
+                saveContacts(updated)
+                toast("Naam save ho gaya")
+                listScreen()
+            }
+            .setNegativeButton("Cancel", null).show()
     }
 
     // ============================================================== voice messages
@@ -1093,9 +1212,11 @@ class CallActivity : Activity(), CallUi {
             if (t.isNotEmpty()) { mgr.sendChat(t); addChat("Main: $t"); input.setText("") }
         })
 
-        // Controls: ICON-ONLY buttons sharing the width equally, so all five fit on one screen with no
-        // side-scrolling (including the red hang-up). Mute / Speaker / Video icons flip with their state.
-        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(4)) }
+        // Controls: ICON-ONLY buttons, laid out in TWO equal rows so all of them fit on a phone with no
+        // side-scrolling (including the red hang-up). Mute / Speaker / Video / NC icons flip with state.
+        val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, dp(4)) }
+        val controlsRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        val controlsRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0) }
         var muted = false; var speaker = mgr.videoOn   // video call starts on loudspeaker
         fun lp() = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(4); marginEnd = dp(4) }
         val muteBtn = iconBtn(if (muted) "🔇" else "🎤") { }
@@ -1112,10 +1233,18 @@ class CallActivity : Activity(), CallUi {
             }
         }
         val swBtn = iconBtn("🔄") { mgr.switchCamera() }
+        val pipBtn = iconBtn("🗗") {
+            if (mgr.videoOn && Build.VERSION.SDK_INT >= 26) { if (!enterCallPip()) toast("PiP is phone par off hai — Settings mein SK Call ke liye on karein") }
+            else toast("PiP sirf video call mein")
+        }   // shrink the call into a floating window (tap the window to come back)
         val addBtn = iconBtn("👥") { conferencePicker() }   // add more contacts → conference
+        var ncOn = mgr.noiseCancelOn
+        val ncBtn = iconBtn(if (ncOn) "NC✓" else "NC✗") { }   // noise-cancellation / echo-cancel toggle
+        ncBtn.setOnClickListener { ncOn = !ncOn; mgr.setNoiseCancel(ncOn); ncBtn.text = if (ncOn) "NC✓" else "NC✗"; toast(if (ncOn) "Noise cancel ON" else "Noise cancel OFF") }
         val hangBtn = iconBtn("📞", "#dc2626") { mgr.hangup(null) }   // red = hang up
-        controls.addView(muteBtn, lp()); controls.addView(spkBtn, lp()); controls.addView(vidBtn, lp())
-        controls.addView(swBtn, lp()); controls.addView(addBtn, lp()); controls.addView(hangBtn, lp())
+        controlsRow1.addView(muteBtn, lp()); controlsRow1.addView(spkBtn, lp()); controlsRow1.addView(vidBtn, lp()); controlsRow1.addView(ncBtn, lp())
+        controlsRow2.addView(swBtn, lp()); controlsRow2.addView(pipBtn, lp()); controlsRow2.addView(addBtn, lp()); controlsRow2.addView(hangBtn, lp())
+        controls.addView(controlsRow1); controls.addView(controlsRow2)
 
         // Layout order: video on top, call controls under it, the chat fills the middle, and the message
         // box sits at the very BOTTOM — so with adjustResize the Send button always rides just above the
