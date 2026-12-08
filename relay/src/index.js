@@ -85,7 +85,13 @@ export class Room {
 
     if (kind === "h") {
       if (!(await this.checkKey(url))) return new Response("Wrong key", { status: 403 });
-      for (const old of hosts) { try { old.close(4000, "replaced"); } catch (e) {} }
+      // Same SK ID on several phones (or a phone reconnecting after a network blip) may ALL stay online
+      // at once — we no longer kick the old host, which is what caused "kabhi is phone kabhi us phone".
+      // We only cap how many linger so dead/stale sockets can't pile up unbounded.
+      const MAX_HOSTS = 4;
+      if (hosts.length >= MAX_HOSTS) {
+        for (const old of hosts.slice(0, hosts.length - MAX_HOSTS + 1)) { try { old.close(4000, "too many devices"); } catch (e) {} }
+      }
       const { client } = this.accept(["host"]);
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -98,9 +104,12 @@ export class Room {
       // network dropped) but still listed here until the room notices; calling send() on it throws.
       // Try each host, drop the dead ones, and only accept the caller once a live host has the invite —
       // otherwise the caller would get a 500 even though another of the user's phones is reachable.
+      // Ring EVERY live device of this SK ID (not just one). Each gets the same invite channel; whichever
+      // device the user picks up first grabs the data channel (/a/<ch>) and the rest get 410 "Gone" —
+      // i.e. first-to-answer wins, like a normal phone that rings on all your devices.
       let delivered = false;
       for (const host of hosts) {
-        try { host.send(JSON.stringify({ t: "open", ch: c })); delivered = true; break; }
+        try { host.send(JSON.stringify({ t: "open", ch: c })); delivered = true; }
         catch (e) { try { host.close(1011, "dead"); } catch (x) {} }
       }
       if (!delivered) return new Response("Host offline", { status: 404 });
