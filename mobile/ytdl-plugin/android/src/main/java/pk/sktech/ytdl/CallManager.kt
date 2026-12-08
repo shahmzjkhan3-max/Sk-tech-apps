@@ -204,7 +204,7 @@ class CallManager private constructor() {
     fun stopVideo() = session?.stopVideo()
     fun switchCamera() = session?.switchCamera()
     /** Toggle mic noise-cancellation / echo-cancel for the live call. */
-    fun setNoiseCancel(on: Boolean) { session?.setNoiseCancel(on) }
+    fun setNoiseCancel(on: Boolean) { session?.let { it.noiseCancel = on } }
     val noiseCancelOn get() = session?.noiseCancel ?: true
     val videoOn get() = session?.videoOn == true
     /**
@@ -214,7 +214,7 @@ class CallManager private constructor() {
      *                (routes on its own), else the earpiece.
      */
     fun setSpeaker(ctx: Context, on: Boolean) {
-        session?.setSpeakerLoud(on)   // loudspeaker → software volume boost on playback
+        session?.let { it.speakerLoud = on }   // loudspeaker → software volume boost on playback
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         try {
             // API 31+: setCommunicationDevice is the reliable path — it connects Bluetooth
@@ -337,14 +337,14 @@ class CallSession(
     private var agc: AutomaticGainControl? = null
     // loudspeaker software boost (hardware loudspeaker volume alone is weak for voice-comm streams)
     @Volatile var speakerLoud = false
-    // mic noise cancellation / echo cancel — user-toggleable; ON by default
+    // mic noise cancellation / echo cancel — user-toggleable; ON by default. Setting it flips the
+    // hardware effects live (custom setter avoids a JVM clash with an explicit setter method).
     @Volatile var noiseCancel = true
-    fun setSpeakerLoud(on: Boolean) { speakerLoud = on }
-    fun setNoiseCancel(on: Boolean) {
-        noiseCancel = on
-        try { ns?.enabled = on } catch (e: Exception) {}
-        try { aec?.enabled = on } catch (e: Exception) {}
-    }
+        set(v) {
+            field = v
+            try { ns?.enabled = v } catch (e: Exception) {}
+            try { aec?.enabled = v } catch (e: Exception) {}
+        }
     private var camera: CameraCapture? = null
     @Volatile private var latestVideo: ByteArray? = null
     private var videoThread: Thread? = null
