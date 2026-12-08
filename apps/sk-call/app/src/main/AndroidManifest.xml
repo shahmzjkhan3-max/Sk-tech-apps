@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <!-- record the call screen (video of both cameras) + mic to an MP4 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- come back "online for calls" after a reboot / app update, if the user had it on -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- stay reachable with the app closed (like WhatsApp): ask to be exempt from battery optimisation
@@ -49,6 +51,10 @@
             android:name="pk.sktech.ytdl.CallService"
             android:exported="false"
             android:foregroundServiceType="microphone|camera" />
+        <service
+            android:name="pk.sktech.ytdl.ScreenRecordService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
         <receiver
             android:name="pk.sktech.ytdl.CallBootReceiver"
             android:exported="false">

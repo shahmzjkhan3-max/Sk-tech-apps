@@ -51,6 +51,8 @@ class CallActivity : Activity(), CallUi {
     private val confWrap = HashMap<Int, View>()               // member id → its tile container (for removal)
     private val confNames = HashMap<Int, String>()            // member id → name (for the tile label)
     private val REQ_LOCK = 9120
+    private val REQ_REC = 7340
+    private var recBtn: Button? = null
     private val main = Handler(Looper.getMainLooper())
     // A pool (not a single thread): if one network call stalls on a flaky relay, it must not block the
     // next user action behind it — that head-of-line stall is what made login hang on "Login ho raha hai…".
@@ -1238,12 +1240,14 @@ class CallActivity : Activity(), CallUi {
             else toast("PiP sirf video call mein")
         }   // shrink the call into a floating window (tap the window to come back)
         val addBtn = iconBtn("👥") { conferencePicker() }   // add more contacts → conference
+        val recB = iconBtn(if (ScreenRecordService.recording) "⏹" else "⏺", if (ScreenRecordService.recording) "#dc2626" else "#1F2C34") { toggleRecord() }
+        recBtn = recB
         var ncOn = mgr.noiseCancelOn
         val ncBtn = iconBtn(if (ncOn) "NC✓" else "NC✗") { }   // noise-cancellation / echo-cancel toggle
         ncBtn.setOnClickListener { ncOn = !ncOn; mgr.setNoiseCancel(ncOn); ncBtn.text = if (ncOn) "NC✓" else "NC✗"; toast(if (ncOn) "Noise cancel ON" else "Noise cancel OFF") }
         val hangBtn = iconBtn("📞", "#dc2626") { mgr.hangup(null) }   // red = hang up
         controlsRow1.addView(muteBtn, lp()); controlsRow1.addView(spkBtn, lp()); controlsRow1.addView(vidBtn, lp()); controlsRow1.addView(ncBtn, lp())
-        controlsRow2.addView(swBtn, lp()); controlsRow2.addView(pipBtn, lp()); controlsRow2.addView(addBtn, lp()); controlsRow2.addView(hangBtn, lp())
+        controlsRow2.addView(swBtn, lp()); controlsRow2.addView(pipBtn, lp()); controlsRow2.addView(recB, lp()); controlsRow2.addView(addBtn, lp()); controlsRow2.addView(hangBtn, lp())
         controls.addView(controlsRow1); controls.addView(controlsRow2)
 
         // Layout order: video on top, call controls under it, the chat fills the middle, and the message
@@ -1346,6 +1350,20 @@ class CallActivity : Activity(), CallUi {
     } }
 
     // ============================================================== attachments
+    /** Start / stop recording the call screen (video of both cameras) + mic audio to an MP4. */
+    private fun toggleRecord() {
+        if (ScreenRecordService.recording) {
+            ScreenRecordService.stop(this)
+            recBtn?.text = "⏺"; recBtn?.let { try { it.backgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#1F2C34")) } catch (e: Exception) {} }
+            toast("Recording ruk rahi hai…")
+            return
+        }
+        try {
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_REC)
+        } catch (e: Exception) { toast("Screen record is phone par available nahi") }
+    }
+
     private fun pickAttachment() {
         try {
             startActivityForResult(android.content.Intent(android.content.Intent.ACTION_GET_CONTENT)
@@ -1358,6 +1376,13 @@ class CallActivity : Activity(), CallUi {
         if (requestCode == REQ_LOCK) {
             prompting = false
             if (resultCode == Activity.RESULT_OK) { AppLock.unlocked = true; enterApp() } else finish()
+            return
+        }
+        if (requestCode == REQ_REC) {
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                ScreenRecordService.start(this, resultCode, data, withMic = true)
+                recBtn?.text = "⏹"; recBtn?.let { try { it.backgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#dc2626")) } catch (e: Exception) {} }
+            } else toast("Recording permission nahi di")
             return
         }
         if (requestCode != 70 || resultCode != RESULT_OK) return
