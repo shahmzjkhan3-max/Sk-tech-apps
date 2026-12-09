@@ -72,6 +72,7 @@ class CallManager private constructor() {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var session: CallSession? = null
     @Volatile var ui: CallUi? = null
+    private var focusReq: Any? = null   // AudioFocusRequest (API26+) held for the duration of a call
 
     val inCall get() = session != null
     val peerName get() = session?.peer ?: ""
@@ -265,6 +266,23 @@ class CallManager private constructor() {
     /** Enter call audio routing (call-scoped only — does NOT change the phone's saved settings). */
     fun beginAudio(ctx: Context) {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        // Grab audio focus for a voice call. If another app (WhatsApp, etc.) just had a call, it releases
+        // the mic/output a moment late — taking focus here makes it hand over cleanly, which fixes the
+        // "pehli 2-3 calls par aawaz nahi aati" problem right after ending another app's call.
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+                val req = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attrs).setWillPauseWhenDucked(true).build()
+                focusReq = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(null, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN)
+            }
+        } catch (e: Exception) {}
         try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (e: Exception) {}
     }
     /** Leave call audio routing and restore the phone to normal when the call ends. */
@@ -274,6 +292,11 @@ class CallManager private constructor() {
         try { stopSco(am) } catch (e: Exception) {}
         try { @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = false } } catch (e: Exception) {}
         try { am.mode = AudioManager.MODE_NORMAL } catch (e: Exception) {}
+        try {
+            if (Build.VERSION.SDK_INT >= 26) (focusReq as? android.media.AudioFocusRequest)?.let { am.abandonAudioFocusRequest(it) }
+            else @Suppress("DEPRECATION") am.abandonAudioFocus(null)
+        } catch (e: Exception) {}
+        focusReq = null
     }
 
     internal fun post(r: () -> Unit) = main.post(r)
@@ -572,17 +595,29 @@ class CallSession(
             var rec: AudioRecord? = null
             try {
                 val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, RATE,
-                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, RATE * 2 / 2))
-                val id = rec.audioSessionId
+                // If another app (e.g. a WhatsApp call that just ended) still holds the mic, the first
+                // AudioRecord may come up UNINITIALIZED. Retry a few times with a short pause so the very
+                // first SK call after another app's call still gets the mic (no "aawaz nahi ja rahi").
+                var tries = 0
+                while (alive && tries < 6) {
+                    rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, RATE,
+                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, RATE * 2 / 2))
+                    if (rec.state == AudioRecord.STATE_INITIALIZED) break
+                    try { rec.release() } catch (e: Exception) {}
+                    rec = null; tries++
+                    try { Thread.sleep(150) } catch (e: InterruptedException) { return@Thread }
+                }
+                val mic = rec
+                if (mic == null || mic.state != AudioRecord.STATE_INITIALIZED) return@Thread
+                val id = mic.audioSessionId
                 // create AND keep these (stored in fields) so the echo canceller stays on for the call
                 try { if (AcousticEchoCanceler.isAvailable()) aec = AcousticEchoCanceler.create(id)?.apply { enabled = noiseCancel } } catch (e: Exception) {}
                 try { if (NoiseSuppressor.isAvailable()) ns = NoiseSuppressor.create(id)?.apply { enabled = noiseCancel } } catch (e: Exception) {}
                 try { if (AutomaticGainControl.isAvailable()) agc = AutomaticGainControl.create(id)?.apply { enabled = true } } catch (e: Exception) {}
-                rec.startRecording()
+                mic.startRecording()
                 val buf = ByteArray(640 * 2)  // ~40 ms at 16 kHz mono
                 while (alive && recordThread === Thread.currentThread()) {
-                    val n = rec.read(buf, 0, buf.size)
+                    val n = mic.read(buf, 0, buf.size)
                     if (n > 0 && !micMuted) {
                         // compress (~8× smaller) so a weak network can carry the voice without lag/stutter
                         val enc = try { venc.encode(buf, n) } catch (e: Exception) { continue }

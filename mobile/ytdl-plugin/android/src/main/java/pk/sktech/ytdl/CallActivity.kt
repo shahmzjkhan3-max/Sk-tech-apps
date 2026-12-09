@@ -63,8 +63,18 @@ class CallActivity : Activity(), CallUi {
     private var statusView: TextView? = null
     private var remoteVideo: ImageView? = null   // the big, full-screen view
     private var localVideo: ImageView? = null    // the small corner PiP view
-    private var callRoot: LinearLayout? = null   // the call screen root (for Picture-in-Picture)
+    private var callRoot: android.view.ViewGroup? = null   // the call screen root (for Picture-in-Picture)
     private var videoWrapView: View? = null      // the video area kept visible in Picture-in-Picture
+    private var recTimerView: TextView? = null   // on-screen "● REC 00:12" during a recording
+    private var recStartMs = 0L
+    private val recTicker = object : Runnable {
+        override fun run() {
+            if (!ScreenRecordService.recording) { recTimerView?.visibility = View.GONE; recBtn?.text = "⏺"; return }
+            val s = ((System.currentTimeMillis() - recStartMs) / 1000).toInt()
+            recTimerView?.apply { visibility = View.VISIBLE; text = "● REC  %02d:%02d".format(s / 60, s % 60) }
+            main.postDelayed(this, 1000)
+        }
+    }
     private var remoteBig = true                 // false after a tap: our camera goes big, the peer small
     private var videoBtn: Button? = null         // the 🎥 toggle, kept in sync when video auto-starts
     private var inThread = false                 // true while viewing a contact's chat thread
@@ -89,6 +99,16 @@ class CallActivity : Activity(), CallUi {
         val incoming = intent?.getBooleanExtra("incoming", false) == true
         // App lock: ask for the phone's unlock before showing anything (but never block an incoming call)
         if (!incoming && !mgr.inCall && AppLock.enabled(this) && !AppLock.unlocked) showLocked() else enterApp()
+    }
+
+    /** Keep "Available for calls" ON by default — on first install and after every update — so calls
+     *  reach this phone without the user having to re-toggle it. Only a manual OFF keeps it off. */
+    private fun autoGoOnline() {
+        if (prefs.getBoolean("call_off_by_user", false)) return      // user chose OFF — respect it
+        if (CallService.isOnline(this)) return                        // already on
+        if (!hasMicPermission()) return                               // can't run the mic FGS without it yet
+        net.execute { acct.publishPub(client.myPubHex()) }
+        CallService.goOnline(this)
     }
 
     private fun enterApp() {
@@ -179,6 +199,7 @@ class CallActivity : Activity(), CallUi {
     private fun listScreen() {
         inThread = false; inAdmin = false
         if (!acct.isLoggedIn()) { accountGate(); return }
+        autoGoOnline()   // "Available for calls" stays ON by default (across installs/updates) unless the user turned it off
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(14), dp(8), dp(14), dp(16)) }
         val who = acct.displayName().ifBlank { acct.handle() }
         root.addView(chatRow(who, "Meri SK ID: ${acct.handle()}  ·  tap: naam / logout") { profileMenu() })
@@ -188,12 +209,16 @@ class CallActivity : Activity(), CallUi {
             isChecked = CallService.isOnline(this@CallActivity)
             setOnCheckedChangeListener { _, on ->
                 if (on) {
+                    prefs.edit().putBoolean("call_off_by_user", false).apply()
                     if (ensureMicPermission()) {
                         net.execute { acct.publishPub(client.myPubHex()) }
                         CallService.goOnline(this@CallActivity); toast("Ab aap ki SK ID par call aa sakti hai")
                         askBatteryExemption()   // so calls arrive even with the app closed (background)
                     } else isChecked = false
-                } else { CallService.goOffline(this@CallActivity); toast("Calls band") }
+                } else {
+                    prefs.edit().putBoolean("call_off_by_user", true).apply()   // remember the user's choice
+                    CallService.goOffline(this@CallActivity); toast("Calls band")
+                }
             }
         }
         root.addView(sw, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
@@ -737,14 +762,24 @@ class CallActivity : Activity(), CallUi {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(16), dp(10), dp(16), dp(16)) }
         root.addView(bigBtn("← Wapis", "#1F2C34") { listScreen() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(6) })
         root.addView(tv("🔢 Dial pad", 22f, bold = true))
+        root.addView(tv("SK ID mein number aur alphabet dono ho sakte hain — field par tap karke poora keyboard (abc + 123) khulta hai, ya niche ke number pad se digits.", 12f, waSub()).apply { setPadding(dp(2), dp(4), dp(2), 0) })
 
         val display = EditText(this).apply {
-            hint = "SK ID ya number"; setHintTextColor(Color.GRAY); setTextColor(Color.WHITE); textSize = 24f
-            gravity = Gravity.CENTER; inputType = InputType.TYPE_CLASS_TEXT
+            hint = "SK ID ya number (abc + 123)"; setHintTextColor(Color.GRAY); setTextColor(Color.WHITE); textSize = 24f
+            gravity = Gravity.CENTER
+            // full text keyboard: letters AND numbers (SK IDs can contain both)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.parseColor("#111B21")) }
             setPadding(dp(14), dp(16), dp(14), dp(16))
+            isFocusableInTouchMode = true
         }
         root.addView(display, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10); bottomMargin = dp(6) })
+        // a clear button to summon the full qwerty keyboard (letters + numbers)
+        root.addView(bigBtn("⌨  Keyboard (abc + 123)", "#1F2C34") {
+            display.requestFocus()
+            try { (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                .showSoftInput(display, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT) } catch (e: Exception) {}
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(6) })
 
         // live "saved name" / "not saved" hint under the display
         val hint = tv("", 14f, waSub()).apply { gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(8)) }
@@ -1162,51 +1197,72 @@ class CallActivity : Activity(), CallUi {
     }
 
     // ============================================================== in-call
-    private fun callScreen() {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
-        root.addView(tv(mgr.peerName.ifBlank { "Call" }, 24f, bold = true))
-        statusView = tv(if (mgr.isIncoming) "Connecting…" else "Ringing…", 14f, Color.LTGRAY).apply { setPadding(0, dp(4), 0, dp(10)) }
-        root.addView(statusView)
+    /** Small, icon-sized round control button for the call screen (chhote buttons, WhatsApp-style). */
+    private fun smallCtl(icon: String, bg: String = "#2A3942"): Button = Button(this).apply {
+        text = icon; textSize = 19f; isAllCaps = false; setTextColor(Color.WHITE)
+        setPadding(0, 0, 0, 0); minWidth = 0; minHeight = 0
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.parseColor(bg)) }
+    }
 
-        // video area: the OTHER person fills the screen (center-crop, no black bars), our own camera sits
-        // small in the corner (PiP) — like WhatsApp. Tap the video to swap who is big and who is small.
-        val videoWrap = FrameLayout(this)
+    private fun callScreen() {
+        // FULL-SCREEN video like WhatsApp: the other person's video fills the whole phone screen; our own
+        // camera is a small draggable window; small icon controls sit in a translucent bar at the bottom.
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#0B141A")) }
+
         val rv = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(Color.BLACK); visibility = View.GONE }
+        root.addView(rv, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        // our own camera — small, rounded, and DRAGGABLE anywhere on screen
         val lv = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP; visibility = View.GONE
-            background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Color.parseColor("#0B141A")); setStroke(dp(2), Color.parseColor("#00A884")) }
+            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.parseColor("#0B141A")); setStroke(dp(2), Color.parseColor("#00A884")) }
             clipToOutline = true
         }
         remoteVideo = rv; localVideo = lv; remoteBig = true
-        videoWrap.addView(rv, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))                 // big (other person)
-        videoWrap.addView(lv, FrameLayout.LayoutParams(dp(104), dp(148)).apply { gravity = Gravity.TOP or Gravity.END; setMargins(0, dp(10), dp(10), 0) })  // small PiP (us)
-        videoWrap.setOnClickListener {
-            remoteBig = !remoteBig
-            rv.setImageBitmap(null); lv.setImageBitmap(null)   // drop stale frame so the swap is instant
+        val lvLp = FrameLayout.LayoutParams(dp(100), dp(150)).apply { gravity = Gravity.TOP or Gravity.START; setMargins(dp(12), dp(72), 0, 0) }
+        root.addView(lv, lvLp)
+        // drag the small window to any side; a tiny move counts as a tap → swap who is big/small
+        var downX = 0f; var downY = 0f; var origX = 0f; var origY = 0f; var dragged = false
+        lv.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; origX = v.translationX; origY = v.translationY; dragged = false; true }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - downX; val dy = e.rawY - downY
+                    if (kotlin.math.abs(dx) > dp(6) || kotlin.math.abs(dy) > dp(6)) dragged = true
+                    v.translationX = origX + dx; v.translationY = origY + dy; true
+                }
+                android.view.MotionEvent.ACTION_UP -> {
+                    if (!dragged) { remoteBig = !remoteBig; rv.setImageBitmap(null); lv.setImageBitmap(null) }  // tap = swap
+                    else {
+                        // snap to nearest left/right edge so it tucks neatly like WhatsApp
+                        val parentW = (v.parent as View).width
+                        v.translationX = if (v.x + v.width / 2 < parentW / 2) -(v.left.toFloat()) + dp(12) else (parentW - v.right).toFloat() - dp(12)
+                    }
+                    true
+                }
+                else -> false
+            }
         }
-        root.addView(videoWrap, LinearLayout.LayoutParams(MATCH_PARENT, 0, 3f))   // near full-screen while on a video call
 
-        // chat
+        // top overlay: who + status + live recording timer
+        val top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(10)) }
+        top.addView(tv(mgr.peerName.ifBlank { "Call" }, 22f, Color.WHITE, bold = true))
+        statusView = tv(if (mgr.isIncoming) "Connecting…" else "Ringing…", 13f, Color.parseColor("#C7D0D6"))
+        top.addView(statusView)
+        recTimerView = tv("", 13f, Color.parseColor("#f87171"), bold = true).apply { visibility = View.GONE }
+        top.addView(recTimerView)
+        root.addView(top, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
+
+        // ---- chat (hidden by default on a call; toggled by 💬) ----
         val chat = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         chatBox = chat
-        val chatScroll = ScrollView(this).apply { addView(chat) }
-
+        val chatScroll = ScrollView(this).apply { addView(chat); visibility = View.GONE }
         val input = EditText(this).apply {
             hint = "Message…"; setHintTextColor(Color.GRAY); setTextColor(Color.WHITE)
             inputType = InputType.TYPE_CLASS_TEXT; background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Color.parseColor("#111B21")) }
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
-        // quick emojis
-        val emojiRow = LinearLayout(this)
-        for (e in listOf("❤️","😂","👍","🥰","😘","😍","🙏","😢","😮","🎉","🔥","👌","😎","💯","🤝","😅")) {
-            emojiRow.addView(TextView(this).apply {
-                text = e; textSize = 22f; setPadding(dp(6), dp(2), dp(6), dp(2))
-                setOnClickListener { input.append(e) }
-            })
-        }
-        val emojiScroll = HorizontalScrollView(this).apply { addView(emojiRow) }
-
-        val inputRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val inputRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE }
         inputRow.addView(chip("📎") { pickAttachment() })
         inputRow.addView(input, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         inputRow.addView(chip("Send") {
@@ -1214,51 +1270,48 @@ class CallActivity : Activity(), CallUi {
             if (t.isNotEmpty()) { mgr.sendChat(t); addChat("Main: $t"); input.setText("") }
         })
 
-        // Controls: ICON-ONLY buttons, laid out in TWO equal rows so all of them fit on a phone with no
-        // side-scrolling (including the red hang-up). Mute / Speaker / Video / NC icons flip with state.
-        val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, dp(4)) }
-        val controlsRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        val controlsRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0) }
-        var muted = false; var speaker = mgr.videoOn   // video call starts on loudspeaker
-        fun lp() = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(4); marginEnd = dp(4) }
-        val muteBtn = iconBtn(if (muted) "🔇" else "🎤") { }
-        muteBtn.setOnClickListener { muted = !muted; mgr.setMicMuted(muted); muteBtn.text = if (muted) "🔇" else "🎤" }
-        val spkBtn = iconBtn(if (speaker) "🔊" else "🔈") { }
-        spkBtn.setOnClickListener { speaker = !speaker; mgr.setSpeaker(this, speaker); spkBtn.text = if (speaker) "🔊" else "🔈" }
-        val vidBtn = iconBtn(if (mgr.videoOn) "🎥" else "📷") { }
-        videoBtn = vidBtn
+        // ---- small icon controls (two tidy rows, translucent bar) ----
+        val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(12)) }
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0) }
+        fun clp() = LinearLayout.LayoutParams(dp(50), dp(50)).apply { marginStart = dp(5); marginEnd = dp(5) }
+        var muted = false; var speaker = mgr.videoOn
+        val muteBtn = smallCtl(if (muted) "🔇" else "🎤"); muteBtn.setOnClickListener { muted = !muted; mgr.setMicMuted(muted); muteBtn.text = if (muted) "🔇" else "🎤" }
+        val spkBtn = smallCtl(if (speaker) "🔊" else "🔈"); spkBtn.setOnClickListener { speaker = !speaker; mgr.setSpeaker(this, speaker); spkBtn.text = if (speaker) "🔊" else "🔈" }
+        val vidBtn = smallCtl(if (mgr.videoOn) "🎥" else "📷"); videoBtn = vidBtn
         vidBtn.setOnClickListener {
             if (mgr.videoOn) { mgr.stopVideo(); localVideo?.visibility = View.GONE; vidBtn.text = "📷" }
-            else if (ensureCamPermission()) {
-                mgr.startVideo(this, front = true); vidBtn.text = "🎥"
-                speaker = true; spkBtn.text = "🔊"   // video → loudspeaker
-            }
+            else if (ensureCamPermission()) { mgr.startVideo(this, front = true); vidBtn.text = "🎥"; speaker = true; spkBtn.text = "🔊" }
         }
-        val swBtn = iconBtn("🔄") { mgr.switchCamera() }
-        val pipBtn = iconBtn("🗗") {
-            if (mgr.videoOn && Build.VERSION.SDK_INT >= 26) { if (!enterCallPip()) toast("PiP is phone par off hai — Settings mein SK Call ke liye on karein") }
-            else toast("PiP sirf video call mein")
-        }   // shrink the call into a floating window (tap the window to come back)
-        val addBtn = iconBtn("👥") { conferencePicker() }   // add more contacts → conference
-        val recB = iconBtn(if (ScreenRecordService.recording) "⏹" else "⏺", if (ScreenRecordService.recording) "#dc2626" else "#1F2C34") { toggleRecord() }
-        recBtn = recB
         var ncOn = mgr.noiseCancelOn
-        val ncBtn = iconBtn(if (ncOn) "NC✓" else "NC✗") { }   // noise-cancellation / echo-cancel toggle
-        ncBtn.setOnClickListener { ncOn = !ncOn; mgr.setNoiseCancel(ncOn); ncBtn.text = if (ncOn) "NC✓" else "NC✗"; toast(if (ncOn) "Noise cancel ON" else "Noise cancel OFF") }
-        val hangBtn = iconBtn("📞", "#dc2626") { mgr.hangup(null) }   // red = hang up
-        controlsRow1.addView(muteBtn, lp()); controlsRow1.addView(spkBtn, lp()); controlsRow1.addView(vidBtn, lp()); controlsRow1.addView(ncBtn, lp())
-        controlsRow2.addView(swBtn, lp()); controlsRow2.addView(pipBtn, lp()); controlsRow2.addView(recB, lp()); controlsRow2.addView(addBtn, lp()); controlsRow2.addView(hangBtn, lp())
-        controls.addView(controlsRow1); controls.addView(controlsRow2)
+        val ncBtn = smallCtl(if (ncOn) "🎚️" else "🔉"); ncBtn.setOnClickListener { ncOn = !ncOn; mgr.setNoiseCancel(ncOn); ncBtn.text = if (ncOn) "🎚️" else "🔉"; toast(if (ncOn) "Noise cancel ON" else "Noise cancel OFF") }
+        val msgBtn = smallCtl("💬"); msgBtn.setOnClickListener {
+            val show = chatScroll.visibility != View.VISIBLE
+            chatScroll.visibility = if (show) View.VISIBLE else View.GONE
+            inputRow.visibility = if (show) View.VISIBLE else View.GONE
+        }
+        val swBtn = smallCtl("🔄"); swBtn.setOnClickListener { mgr.switchCamera() }
+        val pipBtn = smallCtl("🗗"); pipBtn.setOnClickListener {
+            if (mgr.videoOn && Build.VERSION.SDK_INT >= 26) { if (!enterCallPip()) toast("PiP is phone par off hai — Settings mein SK Call ke liye on karein") } else toast("PiP sirf video call mein")
+        }
+        val recB = smallCtl(if (ScreenRecordService.recording) "⏹" else "⏺", if (ScreenRecordService.recording) "#dc2626" else "#2A3942"); recBtn = recB
+        recB.setOnClickListener { toggleRecord() }
+        val addBtn = smallCtl("👥"); addBtn.setOnClickListener { conferencePicker() }
+        val hangBtn = smallCtl("📞", "#dc2626"); hangBtn.setOnClickListener { mgr.hangup(null) }
+        row1.addView(muteBtn, clp()); row1.addView(spkBtn, clp()); row1.addView(vidBtn, clp()); row1.addView(ncBtn, clp()); row1.addView(msgBtn, clp())
+        row2.addView(swBtn, clp()); row2.addView(pipBtn, clp()); row2.addView(recB, clp()); row2.addView(addBtn, clp()); row2.addView(hangBtn, clp())
+        controls.addView(row1); controls.addView(row2)
 
-        // Layout order: video on top, call controls under it, the chat fills the middle, and the message
-        // box sits at the very BOTTOM — so with adjustResize the Send button always rides just above the
-        // keyboard instead of hiding behind it.
-        root.addView(controls)
-        root.addView(chatScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        root.addView(emojiScroll)
-        root.addView(inputRow)
+        // bottom overlay stack: chat (toggle) above the input, both above the control bar
+        val bottom = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        bottom.addView(chatScroll, LinearLayout.LayoutParams(MATCH_PARENT, dp(220)))
+        bottom.addView(inputRow)
+        bottom.addView(controls)
+        root.addView(bottom, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
+
         setContentView(root)
-        callRoot = root; videoWrapView = videoWrap
+        callRoot = root; videoWrapView = rv
+        if (ScreenRecordService.recording) { recB.text = "⏹"; main.removeCallbacks(recTicker); main.post(recTicker) }
     }
 
     // ---------- Picture-in-Picture: keep the video call in a small floating window on Home ----------
@@ -1381,7 +1434,9 @@ class CallActivity : Activity(), CallUi {
         if (requestCode == REQ_REC) {
             if (resultCode == Activity.RESULT_OK && data != null) {
                 ScreenRecordService.start(this, resultCode, data, withMic = true)
-                recBtn?.text = "⏹"; recBtn?.let { try { it.backgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#dc2626")) } catch (e: Exception) {} }
+                recBtn?.text = "⏹"
+                recStartMs = System.currentTimeMillis()
+                main.removeCallbacks(recTicker); main.post(recTicker)   // show the on-screen timer
             } else toast("Recording permission nahi di")
             return
         }
@@ -1445,6 +1500,9 @@ class CallActivity : Activity(), CallUi {
     } catch (e: Exception) { false }
 
     // ============================================================== helpers
+    private fun hasMicPermission(): Boolean =
+        Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
     private fun ensureMicPermission(): Boolean {
         if (Build.VERSION.SDK_INT < 23) return true
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return true

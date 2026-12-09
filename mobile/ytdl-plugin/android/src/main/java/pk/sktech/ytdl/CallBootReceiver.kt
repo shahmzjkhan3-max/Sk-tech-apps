@@ -22,8 +22,11 @@ class CallBootReceiver : BroadcastReceiver() {
             action != "android.intent.action.QUICKBOOT_POWERON") return
         try {
             val ctx = context.applicationContext
-            // Only restore presence for a logged-in account that chose to be online.
-            if (SkAccount(ctx).isLoggedIn() && CallService.isOnline(ctx)) {
+            // Keep presence ON by default after a reboot or app update for any logged-in account —
+            // unless the user explicitly turned "Available for calls" OFF. This is what makes calls
+            // keep arriving after an update without the user re-toggling the switch.
+            val userOff = ctx.getSharedPreferences("sk_remote_host", Context.MODE_PRIVATE).getBoolean("call_off_by_user", false)
+            if (SkAccount(ctx).isLoggedIn() && !userOff) {
                 CallService.ensureCallRoom(ctx)
                 CallService.goOnline(ctx)
             }

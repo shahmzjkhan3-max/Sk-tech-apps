@@ -60,8 +60,39 @@ class ScreenRecordService : Service() {
     private var projection: MediaProjection? = null
     private var recorder: MediaRecorder? = null
     private var display: VirtualDisplay? = null
-    private var outFile: File? = null
+    private var outFile: File? = null                 // legacy (API < 29) file target
+    private var pendingUri: android.net.Uri? = null   // MediaStore target (API 29+) in Download/SK Downloader
+    private var pfd: android.os.ParcelFileDescriptor? = null
+    private var startedAt = 0L
     private val main = Handler(Looper.getMainLooper())
+
+    /** Open (or re-open) the output target: Download/SK Downloader on this phone only — nothing leaves the
+     *  device. Returns the thing to pass to MediaRecorder.setOutputFile (a FileDescriptor or a path). */
+    private fun openOutput(stamp: String): Any {
+        if (Build.VERSION.SDK_INT >= 29) {
+            try { pfd?.close() } catch (e: Exception) {}
+            if (pendingUri == null) {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "SKCall-$stamp.mp4")
+                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/SK Downloader")
+                    put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                pendingUri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("MediaStore insert failed")
+            }
+            pfd = contentResolver.openFileDescriptor(pendingUri!!, "w") ?: throw IllegalStateException("open fd failed")
+            return pfd!!.fileDescriptor
+        } else {
+            val dir = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "SK Downloader")
+            dir.mkdirs()
+            val f = File(dir, "SKCall-$stamp.mp4"); outFile = f
+            return f.absolutePath
+        }
+    }
+    private fun applyOutput(rec: MediaRecorder, target: Any) {
+        if (target is java.io.FileDescriptor) rec.setOutputFile(target) else rec.setOutputFile(target as String)
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -92,10 +123,8 @@ class ScreenRecordService : Service() {
             h = (h * scale).toInt() / 2 * 2
         } else { w = w / 2 * 2; h = h / 2 * 2 }
 
-        val dir = File(getExternalFilesDir(android.os.Environment.DIRECTORY_MOVIES) ?: filesDir, "SK Call recordings")
-        dir.mkdirs()
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        val f = File(dir, "SKCall-$stamp.mp4"); outFile = f
+        var target = openOutput(stamp)
 
         val rec = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()
         // IMPORTANT: set audio source (if any) BEFORE video source, and encoders AFTER output format.
@@ -103,7 +132,7 @@ class ScreenRecordService : Service() {
         if (micOk) { try { rec.setAudioSource(MediaRecorder.AudioSource.MIC) } catch (e: Exception) { micOk = false } }
         rec.setVideoSource(MediaRecorder.VideoSource.SURFACE)
         rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-        rec.setOutputFile(f.absolutePath)
+        applyOutput(rec, target)
         rec.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
         rec.setVideoSize(w, h)
         rec.setVideoFrameRate(24)
@@ -115,10 +144,11 @@ class ScreenRecordService : Service() {
             // mic may be busy (an active call already owns it) — retry video-only so recording still works
             if (micOk) {
                 try { rec.reset() } catch (x: Exception) {}
+                target = openOutput(stamp)   // re-open a fresh fd/file for the second recorder
                 val r2 = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()
                 r2.setVideoSource(MediaRecorder.VideoSource.SURFACE)
                 r2.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                r2.setOutputFile(f.absolutePath)
+                applyOutput(r2, target)
                 r2.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
                 r2.setVideoSize(w, h); r2.setVideoFrameRate(24); r2.setVideoEncodingBitRate(4_000_000)
                 r2.prepare()
@@ -140,21 +170,29 @@ class ScreenRecordService : Service() {
         )
         r.start()
         recording = true
+        startedAt = System.currentTimeMillis()
         toast("● Recording shuru")
     }
 
     private fun finishRecording(userStopped: Boolean) {
         if (!recording && recorder == null) return
+        val uri = pendingUri
         val f = outFile
         cleanup()
-        if (f != null && f.exists() && f.length() > 0) {
-            lastFile = f.absolutePath
-            // make it show up in the gallery
-            try {
-                android.media.MediaScannerConnection.scanFile(applicationContext, arrayOf(f.absolutePath), arrayOf("video/mp4"), null)
-            } catch (e: Exception) {}
-            toast("✔ Recording save: ${f.name}")
-        } else if (userStopped) toast("Recording save na hui")
+        try {
+            if (Build.VERSION.SDK_INT >= 29 && uri != null) {
+                // mark the file visible in Download/SK Downloader (it was IS_PENDING while recording)
+                val values = android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0) }
+                contentResolver.update(uri, values, null, null)
+                lastFile = uri.toString()
+                toast("✔ Recording save: Download/SK Downloader")
+            } else if (f != null && f.exists() && f.length() > 0) {
+                lastFile = f.absolutePath
+                try { android.media.MediaScannerConnection.scanFile(applicationContext, arrayOf(f.absolutePath), arrayOf("video/mp4"), null) } catch (e: Exception) {}
+                toast("✔ Recording save: Download/SK Downloader/${f.name}")
+            } else if (userStopped) toast("Recording save na hui")
+        } catch (e: Exception) { if (userStopped) toast("Recording save na hui") }
+        pendingUri = null
     }
 
     private fun cleanup() {
@@ -167,6 +205,8 @@ class ScreenRecordService : Service() {
         display = null
         try { projection?.stop() } catch (e: Exception) {}
         projection = null
+        try { pfd?.close() } catch (e: Exception) {}
+        pfd = null
     }
 
     override fun onDestroy() { cleanup(); super.onDestroy() }
@@ -182,10 +222,12 @@ class ScreenRecordService : Service() {
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) android.app.PendingIntent.FLAG_IMMUTABLE else 0)
         )
         val n: Notification = (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CH) else @Suppress("DEPRECATION") Notification.Builder(this))
-            .setContentTitle("SK Call — recording")
-            .setContentText("Screen record ho rahi hai. Rokne ke liye tap karein.")
+            .setContentTitle("● SK Call — recording")
+            .setContentText("Screen record ho rahi hai → Download/SK Downloader. Rokne ke liye Stop.")
             .setSmallIcon(android.R.drawable.presence_video_online)
             .setOngoing(true)
+            .setUsesChronometer(true)      // live elapsed timer in the notification
+            .setWhen(System.currentTimeMillis())
             .addAction(android.R.drawable.ic_media_pause, "Stop", stopPi)
             .build()
         if (Build.VERSION.SDK_INT >= 29)
