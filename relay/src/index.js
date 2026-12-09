@@ -85,13 +85,10 @@ export class Room {
 
     if (kind === "h") {
       if (!(await this.checkKey(url))) return new Response("Wrong key", { status: 403 });
-      // Same SK ID on several phones (or a phone reconnecting after a network blip) may ALL stay online
-      // at once — we no longer kick the old host, which is what caused "kabhi is phone kabhi us phone".
-      // We only cap how many linger so dead/stale sockets can't pile up unbounded.
-      const MAX_HOSTS = 4;
-      if (hosts.length >= MAX_HOSTS) {
-        for (const old of hosts.slice(0, hosts.length - MAX_HOSTS + 1)) { try { old.close(4000, "too many devices"); } catch (e) {} }
-      }
+      // A phone reconnecting (network blip) or a fresh login replaces the previous host line. Closing the
+      // stale one is what keeps calls landing on the LIVE socket — leaving zombies around made calls
+      // connect to a dead line and "ring but no audio". One live host per SK ID.
+      for (const old of hosts) { try { old.close(4000, "replaced"); } catch (e) {} }
       const { client } = this.accept(["host"]);
       return new Response(null, { status: 101, webSocket: client });
     }
