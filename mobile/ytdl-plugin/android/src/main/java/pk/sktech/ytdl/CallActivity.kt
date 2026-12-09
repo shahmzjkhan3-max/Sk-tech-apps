@@ -97,6 +97,7 @@ class CallActivity : Activity(), CallUi {
         window.addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
             or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyBarInsets()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerBackHandler()
         mgr.ui = this
         askNotifPermission()   // Android 13+: without this, incoming/missed-call notifications never show
         val incoming = intent?.getBooleanExtra("incoming", false) == true
@@ -176,9 +177,16 @@ class CallActivity : Activity(), CallUi {
         }
     }
 
-    // Phone's Back button: from a contact's chat, go back to the contacts list instead of closing the app.
+    // Phone's Back button / side-swipe gesture. On targetSdk 36 the system uses predictive back and
+    // IGNORES onBackPressed() (it would just finish the activity → app closes). So on Android 13+ we
+    // register an OnBackInvokedCallback (see registerBackHandler) that runs the SAME handleBack() logic;
+    // on older phones onBackPressed() still delivers it.
     @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
+    override fun onBackPressed() { handleBack() }
+
+    /** Back navigation that keeps us INSIDE the app: a chat thread → contacts list; the main list or a
+     *  call → background (never close), like WhatsApp, so "Available for calls" keeps running. */
+    private fun handleBack() {
         if (inAdmin) { adminBack(); return }
         if (inThread && !mgr.inCall) { listScreen(); return }
         // During a call, Back must NOT end it: a video call shrinks to a floating window, any call
@@ -193,6 +201,15 @@ class CallActivity : Activity(), CallUi {
         // On the main list: Back (incl. side-swipe) must NOT close SK Call — background it like WhatsApp,
         // so "Available for calls" keeps running and incoming calls still reach this phone.
         moveTaskToBack(true)
+    }
+
+    /** API 33+: route the predictive-back gesture through handleBack() so Back navigates inside the app
+     *  instead of the system finishing the activity (which closed the whole app on targetSdk 36). */
+    @android.annotation.TargetApi(33)
+    private fun registerBackHandler() {
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(
+            android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+            android.window.OnBackInvokedCallback { handleBack() })
     }
 
     override fun onResume() {
