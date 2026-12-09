@@ -20,6 +20,8 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -96,11 +98,26 @@ class CallActivity : Activity(), CallUi {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
             or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyBarInsets()
         mgr.ui = this
         askNotifPermission()   // Android 13+: without this, incoming/missed-call notifications never show
         val incoming = intent?.getBooleanExtra("incoming", false) == true
         // App lock: ask for the phone's unlock before showing anything (but never block an incoming call)
         if (!incoming && !mgr.inCall && AppLock.enabled(this) && !AppLock.unlocked) showLocked() else enterApp()
+    }
+
+    /** App-wide fix: targetSdk 36 draws edge-to-edge, so content slides UNDER the status bar
+     *  (time/battery/wifi) and the notch. Pad the content container by the system-bar + cutout
+     *  insets so every screen sits BELOW the notification line and ABOVE the nav bar. */
+    private fun applyBarInsets() {
+        val content = findViewById<View>(android.R.id.content)
+        content.setBackgroundColor(Color.parseColor("#0B141A"))   // dark behind the status-bar strip
+        ViewCompat.setOnApplyWindowInsetsListener(content) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+        ViewCompat.requestApplyInsets(content)
     }
 
     /** Keep "Available for calls" ON by default — on first install and after every update — so calls
