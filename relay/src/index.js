@@ -212,7 +212,15 @@ export class Acct {
 
     // public lookup — add a contact by their SK ID (no password); never returns the encrypted backup
     // "active" now means "not blocked": accounts work by default; the admin can block (deactivate) anyone.
-    if (op === "get") return Response.json({ ok: true, taken: !!rec, pub: rec ? rec.pub : "", name: rec ? rec.name : "", active: rec ? !rec.blocked : false });
+    if (op === "get") {
+      const ls = rec ? (rec.lastSeen || 0) : 0;
+      // "online" = this ID stamped lastSeen within the last 75s (presence heartbeat runs ~45s).
+      // This is only a coarse recency flag for the contacts green dot; it reveals nothing private
+      // (no location, no message content) — just whether that SK ID is reachable right now.
+      const online = ls > 0 && (Date.now() - ls) < 75_000;
+      return Response.json({ ok: true, taken: !!rec, pub: rec ? rec.pub : "", name: rec ? rec.name : "",
+        active: rec ? !rec.blocked : false, lastSeen: ls, online });
+    }
 
     // lightweight "I am online" heartbeat — only stamps lastSeen so the owner's admin panel can show
     // who is online right now. No password needed and it can change nothing else; it is just presence.

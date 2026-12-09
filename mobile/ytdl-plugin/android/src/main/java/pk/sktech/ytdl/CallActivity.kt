@@ -229,9 +229,11 @@ class CallActivity : Activity(), CallUi {
 
         root.addView(tv("Contacts", 15f, waGreen(), bold = true).apply { setPadding(dp(4), dp(16), 0, dp(6)) })
         val contacts = loadContacts()
+        presenceDots.clear()
         if (contacts.isEmpty())
             root.addView(tv("Abhi koi contact nahi. Neeche hare button se kisi ki SK ID add karein, phir call/message.", 13f, waSub()).apply { setPadding(dp(4), dp(8), 0, dp(8)) })
-        for (c in contacts) root.addView(chatRow(c.name.ifBlank { c.handle }, "SK ID ${c.handle}") { contactThread(c) })
+        for (c in contacts) root.addView(contactRow(c) { contactThread(c) })
+        refreshPresence(contacts)   // light up a green dot for whoever is online right now
 
         // fixed green top bar + scrolling content + a WhatsApp-style green FAB for a new contact
         val sv = ScrollView(this).apply { addView(root); layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f) }
@@ -1776,6 +1778,44 @@ class CallActivity : Activity(), CallUi {
         }
     }
     /** A WhatsApp-style chat-list row: avatar + name + subtitle. */
+    // Contacts list rows register their green-dot view here so one background pass can light up
+    // whoever is online right now (WhatsApp-style). Cleared and rebuilt each time listScreen() runs.
+    private val presenceDots = HashMap<String, TextView>()
+
+    /** A contact row with a WhatsApp-style online dot. The dot starts hidden; refreshPresence() turns
+     *  it green for any contact the relay reports as online (lastSeen within ~75s). */
+    private fun contactRow(c: Contact, onClick: () -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; isClickable = true
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        background = GradientDrawable().apply { setColor(Color.parseColor("#0B141A")) }
+        addView(avatar(c.name.ifBlank { c.handle }))
+        addView(LinearLayout(this@CallActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(tv(c.name.ifBlank { c.handle }, 17f))
+            addView(tv("SK ID ${c.handle}", 13f, waSub()))
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val dot = TextView(this@CallActivity).apply {
+            text = "●"; textSize = 14f; setTextColor(waGreen()); visibility = View.GONE
+            setPadding(dp(8), 0, dp(4), 0)
+        }
+        presenceDots[c.handle] = dot
+        addView(dot)
+        setOnClickListener { onClick() }
+    }
+
+    /** One background sweep: ask the relay who is online and light their dot. Safe if the relay is an
+     *  older build (no "online" field) — then nobody shows a dot, nothing breaks. */
+    private fun refreshPresence(contacts: List<Contact>) {
+        if (contacts.isEmpty()) return
+        net.execute {
+            for (c in contacts) {
+                val on = try { acct.presence(c.handle) } catch (e: Exception) { false }
+                if (on) main.post { presenceDots[c.handle]?.visibility = View.VISIBLE }
+            }
+        }
+    }
+
     private fun chatRow(name: String, sub: String, onClick: () -> Unit) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; isClickable = true
         layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)

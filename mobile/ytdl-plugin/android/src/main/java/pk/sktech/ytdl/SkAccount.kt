@@ -40,13 +40,21 @@ class SkAccount(private val ctx: Context) {
     fun handle(): String = prefs.getString("handle", "") ?: ""
     fun displayName(): String = prefs.getString("name", "") ?: ""
 
-    data class Result(val ok: Boolean, val reason: String = "", val enc: String = "", val pub: String = "", val name: String = "", val active: Boolean = false)
+    data class Result(val ok: Boolean, val reason: String = "", val enc: String = "", val pub: String = "", val name: String = "", val active: Boolean = false, val online: Boolean = false)
 
     /** Public lookup to add a contact by their SK ID (no password). Returns null if that ID is free. */
     fun lookup(handle: String): Result? {
         val r = post(handle, JSONObject().put("op", "get"))
         if (r == null || !r.optBoolean("ok", false) || !r.optBoolean("taken", false)) return null
-        return Result(true, pub = r.optString("pub", ""), name = r.optString("name", ""))
+        return Result(true, pub = r.optString("pub", ""), name = r.optString("name", ""), online = r.optBoolean("online", false))
+    }
+
+    /** Lightweight presence check for the contacts green dot: true if that SK ID stamped lastSeen on
+     *  the relay within the last ~75s (i.e. "online now"). Blocks on the network; call off the main
+     *  thread. Returns false on any error (older relay that doesn't send "online" → simply no dot). */
+    fun presence(handle: String): Boolean {
+        val r = post(handle.trim().lowercase(), JSONObject().put("op", "get")) ?: return false
+        return r.optBoolean("ok", false) && r.optBoolean("online", false)
     }
 
     /** Claim a brand-new SK ID. Fails (taken) if someone already owns it. */
