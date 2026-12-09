@@ -143,8 +143,10 @@ class GroupCall private constructor() {
 
     fun setSpeaker(ctx: Context, on: Boolean) {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (e: Exception) {}
         try {
-            // API 31+: route with setCommunicationDevice so a Bluetooth/wired headset connects reliably.
+            // API 31+: route with setCommunicationDevice. Do NOT clear right before set (clear is async and
+            // drops the set → audio stuck on earpiece). Set the target directly; fall back to isSpeakerphoneOn.
             if (Build.VERSION.SDK_INT >= 31) {
                 val devs = am.availableCommunicationDevices
                 fun pick(vararg types: Int) = devs.firstOrNull { it.type in types }
@@ -152,7 +154,9 @@ class GroupCall private constructor() {
                     else (pick(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
                         ?: pick(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET)
                         ?: pick(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE))
-                if (target != null) { am.clearCommunicationDevice(); am.setCommunicationDevice(target); return }
+                val ok = target != null && am.setCommunicationDevice(target)
+                if (!ok) @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = on }
+                return
             }
             @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = on }
         } catch (e: Exception) {}

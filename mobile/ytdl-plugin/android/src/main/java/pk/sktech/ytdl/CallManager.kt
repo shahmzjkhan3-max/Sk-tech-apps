@@ -217,25 +217,29 @@ class CallManager private constructor() {
     fun setSpeaker(ctx: Context, on: Boolean) {
         session?.let { it.speakerLoud = on }   // loudspeaker → software volume boost on playback
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        // setCommunicationDevice needs communication mode; make sure we are in it (harmless if already).
+        try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (e: Exception) {}
         try {
-            // API 31+: setCommunicationDevice is the reliable path — it connects Bluetooth
-            // immediately, with none of the SCO toggling that forced the old build to be
-            // switched on/off by hand before a headset would take over.
+            // API 31+: setCommunicationDevice is the reliable path. IMPORTANT: do NOT clearCommunicationDevice()
+            // right before setCommunicationDevice() — clear is async, so the set that followed was being
+            // dropped and audio stayed on the earpiece even after pressing the speaker button. Instead set
+            // the target device directly (it replaces the current one), and fall back to isSpeakerphoneOn.
             if (Build.VERSION.SDK_INT >= 31) {
                 val devs = am.availableCommunicationDevices
                 fun pick(vararg types: Int) = devs.firstOrNull { it.type in types }
-                val target = if (on) {
-                    pick(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+                if (on) {
+                    val spk = pick(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+                    val ok = spk != null && am.setCommunicationDevice(spk)
+                    if (!ok) @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = true }   // fallback
                 } else {
-                    pick(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
+                    // earpiece mode: prefer a connected Bluetooth/wired headset, else force the earpiece.
+                    val target = pick(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
                         ?: pick(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET)
                         ?: pick(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+                    val ok = target != null && am.setCommunicationDevice(target)
+                    if (!ok) { am.clearCommunicationDevice(); @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = false } }
                 }
-                if (target != null) {
-                    am.clearCommunicationDevice()
-                    am.setCommunicationDevice(target)
-                    return
-                }
+                return
             }
             // legacy path (API < 31)
             if (on) {
