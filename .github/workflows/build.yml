@@ -170,7 +170,10 @@ jobs:
               -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.jks" \
               -Pandroid.injected.signing.store.password="$KS_PASS" \
               -Pandroid.injected.signing.key.alias="${KS_ALIAS:-sktech}" \
-              -Pandroid.injected.signing.key.password="$KS_PASS"
+              -Pandroid.injected.signing.key.password="$KS_PASS" \
+              -Pandroid.injected.signing.v1-enabled=true \
+              -Pandroid.injected.signing.v2-enabled=true \
+              -Pandroid.injected.signing.v3-enabled=true
             D=app/build/outputs/apk/release; S=release
           else
             echo "::warning::No signing key secret set - building a debug-signed APK."

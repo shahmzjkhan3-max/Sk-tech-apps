@@ -65,7 +65,10 @@ jobs:
               -Pandroid.injected.signing.store.file="$RUNNER_TEMP/r.jks" \
               -Pandroid.injected.signing.store.password="$KS_PASS" \
               -Pandroid.injected.signing.key.alias="${KS_ALIAS:-sktech}" \
-              -Pandroid.injected.signing.key.password="$KS_PASS"
+              -Pandroid.injected.signing.key.password="$KS_PASS" \
+              -Pandroid.injected.signing.v1-enabled=true \
+              -Pandroid.injected.signing.v2-enabled=true \
+              -Pandroid.injected.signing.v3-enabled=true
             cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/SK-Find-Me.apk"
           else
             gradle assembleDebug --no-daemon
@@ -89,7 +92,10 @@ jobs:
               -Pandroid.injected.signing.store.file="$RUNNER_TEMP/r.jks" \
               -Pandroid.injected.signing.store.password="$KS_PASS" \
               -Pandroid.injected.signing.key.alias="${KS_ALIAS:-sktech}" \
-              -Pandroid.injected.signing.key.password="$KS_PASS"
+              -Pandroid.injected.signing.key.password="$KS_PASS" \
+              -Pandroid.injected.signing.v1-enabled=true \
+              -Pandroid.injected.signing.v2-enabled=true \
+              -Pandroid.injected.signing.v3-enabled=true
             cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/SK-Call.apk"
           else
             gradle assembleDebug --no-daemon
