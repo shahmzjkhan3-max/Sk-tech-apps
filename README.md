@@ -120,3 +120,5 @@ Har dafa `main` par push hone par GitHub khud dono apps banata hai:
 
 ## Advanced settings (environment variables)
 `HOST` (0.0.0.0 = allow other devices) · `PORT` · `DATA_DIR` · `DOWNLOAD_DIR` · `HTTPS=1` · `TRUST_PROXY=1` · `PUBLIC_URL` · `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`
+
+> Repo home (apps): shahmzjkhan3-max/Sk-tech-apps — signed release build verification.
