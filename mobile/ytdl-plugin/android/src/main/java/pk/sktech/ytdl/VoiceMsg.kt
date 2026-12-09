@@ -109,6 +109,28 @@ class VoiceMsg(private val ctx: Context) {
         save(arr); return id
     }
 
+    // ---------------------------------------------------------------- file / photo attachments
+    /** Local file that holds an attachment's bytes (so the thread can re-open / re-show it later). */
+    fun attFile(id: String): File = File(dir, "$id.att")
+    /** Save an incoming file/photo from a contact. */
+    fun saveIncomingFile(from: String, name: String, photo: Boolean, bytes: ByteArray): String {
+        val id = "fin_" + System.currentTimeMillis() + "_" + (Math.random() * 1e6).toInt()
+        try { attFile(id).writeBytes(bytes) } catch (e: Exception) {}
+        val arr = list()
+        arr.put(JSONObject().put("id", id).put("from", from).put("kind", "file").put("fname", name)
+            .put("photo", photo).put("ts", System.currentTimeMillis()).put("played", false))
+        save(arr); return id
+    }
+    /** Save a copy of a file/photo I sent (shows on the right in the thread). */
+    fun saveOutgoingFile(to: String, name: String, photo: Boolean, bytes: ByteArray): String {
+        val id = "fout_" + System.currentTimeMillis() + "_" + (Math.random() * 1e6).toInt()
+        try { attFile(id).writeBytes(bytes) } catch (e: Exception) {}
+        val arr = list()
+        arr.put(JSONObject().put("id", id).put("from", to).put("to", to).put("dir", "out").put("kind", "file")
+            .put("fname", name).put("photo", photo).put("ts", System.currentTimeMillis()).put("played", true))
+        save(arr); return id
+    }
+
     // ---------------------------------------------------------------- call log (WhatsApp-style)
     /**
      * Record a finished call in the contact's thread. out = we placed it; video = it was a video call;
@@ -162,6 +184,7 @@ class VoiceMsg(private val ctx: Context) {
 
     fun delete(id: String) {
         try { fileFor(id).delete() } catch (e: Exception) {}
+        try { attFile(id).delete() } catch (e: Exception) {}
         val a = list(); val out = JSONArray()
         for (i in 0 until a.length()) if (a.getJSONObject(i).optString("id") != id) out.put(a.getJSONObject(i))
         save(out)

@@ -884,16 +884,38 @@ class CallActivity : Activity(), CallUi {
         val thread = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(10), dp(10), dp(10)) }
         val notes = vm.listFor(c.handle)
         if (notes.length() == 0)
-            thread.addView(tv("Abhi is contact se koi message nahi. Neeche likh kar ➤ se message bhejein, 🎤 se voice message, ya upar 📞 se call karein.", 13f, waSub()).apply { setPadding(dp(6), dp(10), dp(6), dp(10)) })
+            thread.addView(tv("Abhi is contact se koi message nahi. Neeche likh kar ➤ se message, 📎 se file/photo, 🎤 se voice message, ya upar 📞 se call karein.", 13f, waSub()).apply { setPadding(dp(6), dp(10), dp(6), dp(10)) })
         for (i in 0 until notes.length()) {
             val n = notes.getJSONObject(i)
             val id = n.optString("id"); val out = n.optString("dir") == "out"; val played = n.optBoolean("played")
             val kind = n.optString("kind")
-            val isText = kind == "text"; val isCall = kind == "call"
+            val isText = kind == "text"; val isCall = kind == "call"; val isFile = kind == "file"
+            val fname = n.optString("fname"); val isPhoto = isFile && n.optBoolean("photo")
+            // a photo attachment → show a tappable thumbnail bubble, then skip the text-bubble path
+            if (isPhoto) {
+                val bmp = try { BitmapFactory.decodeFile(vm.attFile(id).absolutePath) } catch (e: Exception) { null }
+                if (bmp != null) {
+                    val img = ImageView(this).apply {
+                        setImageBitmap(bmp); adjustViewBounds = true
+                        background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Color.parseColor(if (out) "#005C4B" else "#1F2C34")) }
+                        setPadding(dp(3), dp(3), dp(3), dp(3))
+                        layoutParams = LinearLayout.LayoutParams(dp(190), WRAP_CONTENT)
+                        setOnClickListener { openAttachment(id, fname) }
+                        setOnLongClickListener { vm.delete(id); contactThread(c, refresh = false); true }
+                    }
+                    thread.addView(LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL; gravity = if (out) Gravity.END else Gravity.START
+                        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) }
+                        addView(img)
+                    })
+                    continue
+                }
+            }
             // a call-log row (WhatsApp-style): missed in red; tap to call that contact back the same way
             val missed = isCall && n.optBoolean("missed")
             val video = isCall && n.optString("call") == "video"
             val label = when {
+                isFile -> "📎  ${fname.ifBlank { "File" }}"
                 isCall -> {
                     val icon = if (video) "📹" else "📞"
                     val arrow = if (out) "↗" else if (missed) "↙" else "↙"
@@ -913,6 +935,7 @@ class CallActivity : Activity(), CallUi {
                 background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.parseColor(if (out) "#005C4B" else "#1F2C34")) }
                 when {
                     isCall -> setOnClickListener { pendingVideo = video; startCall(c) }   // tap a call row → call back
+                    isFile -> setOnClickListener { openAttachment(id, fname) }             // tap a file → open / save
                     !isText -> setOnClickListener { vm.play(id) { main.post { toast("Khatam") } }; toast("Chal raha hai…") }
                 }
                 setOnLongClickListener { vm.delete(id); contactThread(c, refresh = false); true }
@@ -935,6 +958,11 @@ class CallActivity : Activity(), CallUi {
         col.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor("#111B21")); setPadding(dp(8), dp(8), dp(8), dp(8))
+            addView(TextView(this@CallActivity).apply {
+                text = "📎"; textSize = 20f; gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(48)).apply { marginEnd = dp(4) }
+                setOnClickListener { pickAttachment() }   // koi bhi file / photo bhejein (offline bhi)
+            })
             addView(input, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             addView(TextView(this@CallActivity).apply {
                 text = "➤"; textSize = 20f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
@@ -969,7 +997,7 @@ class CallActivity : Activity(), CallUi {
                 when (i) {
                     0 -> { pendingVideo = false; startCall(c) }
                     1 -> { pendingVideo = true; startCall(c) }
-                    2 -> { pendingVideo = false; startCall(c) }
+                    2 -> contactThread(c)          // 💬 Message → open the chat thread (not a call)
                     3 -> recordAndSend(listOf(c))
                     4 -> renameContact(c)
                     5 -> {
@@ -1087,6 +1115,59 @@ class CallActivity : Activity(), CallUi {
         }
     }
 
+    /** Biggest raw attachment the E2E mailbox can hold (Cloudflare per-item limit, after base64). */
+    private val MAILBOX_MAX = 90_000
+
+    /** Shrink a photo (JPEG, step down quality/size) until it fits the mailbox; null if it can't. */
+    private fun fitPhoto(bytes: ByteArray): ByteArray? {
+        if (bytes.size <= MAILBOX_MAX) return bytes
+        val bmp = try { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) } catch (e: Exception) { null } ?: return null
+        var w = bmp.width; var h = bmp.height
+        var cur = bmp
+        for (step in 0 until 6) {
+            for (q in intArrayOf(80, 65, 50, 40)) {
+                val out = java.io.ByteArrayOutputStream()
+                cur.compress(android.graphics.Bitmap.CompressFormat.JPEG, q, out)
+                val b = out.toByteArray()
+                if (b.size <= MAILBOX_MAX) return b
+            }
+            w = (w * 0.75).toInt(); h = (h * 0.75).toInt()
+            if (w < 200 || h < 200) break
+            cur = try { android.graphics.Bitmap.createScaledBitmap(cur, w, h, true) } catch (e: Exception) { break }
+        }
+        return null
+    }
+
+    /** Send a file / photo to one contact through the E2E mailbox (delivers even if they're offline). */
+    private fun sendFileOffline(c: Contact, name: String, photo: Boolean, raw: ByteArray) {
+        showBusy("📎 Bhej rahe hain…")
+        net.execute {
+            val data = if (photo) fitPhoto(raw) else raw
+            if (data == null || data.size > MAILBOX_MAX) {
+                main.post { hideBusy(); toast(if (photo) "Photo bohot bari — bhejo nahi saka" else "File ${MAILBOX_MAX/1000}KB se bari hai. Itni bari file call ke dauran bhejein (dono online hon).") }
+                return@execute
+            }
+            val pub = acct.lookup(c.handle)?.pub?.ifBlank { c.pub } ?: c.pub
+            if (pub.length != 130) { main.post { hideBusy(); toast("${c.name.ifBlank { c.handle }} abhi tak online nahi hua (uski key nahi mili)") }; return@execute }
+            // envelope: "SKM1" + type(2=file) + nameLen(2B) + name(UTF-8) + photo(1B) + file bytes
+            val nb = name.toByteArray(Charsets.UTF_8)
+            val header = "SKM1".toByteArray(Charsets.US_ASCII) + byteArrayOf(2) +
+                byteArrayOf(((nb.size shr 8) and 0xFF).toByte(), (nb.size and 0xFF).toByte()) + nb +
+                byteArrayOf(if (photo) 1 else 0)
+            val body = header + data
+            val sealed = client.sealTo(pub, body)
+            if (sealed == null) { main.post { hideBusy(); toast("Bhej nahi saka") }; return@execute }
+            val b64 = android.util.Base64.encodeToString(sealed, android.util.Base64.NO_WRAP)
+            if (b64.length > 128000) { main.post { hideBusy(); toast("File bohot bari") }; return@execute }
+            val r = acct.deposit(c.handle, b64)
+            main.post {
+                hideBusy()
+                if (r.ok) { try { vm.saveOutgoingFile(c.handle, name, photo, data) } catch (e: Exception) {}; contactThread(c, refresh = false) }
+                else toast(if (r.reason == "inactive") "Yeh account block hai" else "Bhej nahi saka")
+            }
+        }
+    }
+
     private fun voiceInbox() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(16), dp(12), dp(16), dp(16)) }
         root.addView(bigBtn("⟳ Naye messages check karein", "#1F2C34") { pollInbox { voiceInbox() } }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
@@ -1123,15 +1204,29 @@ class CallActivity : Activity(), CallUi {
                     val plain = client.openFrom(data)
                     if (plain != null) {
                         val from = m.optString("from", "?")
-                        // typed messages carry a "SKM1"+type envelope; raw audio (no envelope) = voice note
-                        if (plain.size >= 5 && plain[0]==0x53.toByte() && plain[1]==0x4B.toByte() && plain[2]==0x4D.toByte() && plain[3]==0x31.toByte() && plain[4]==1.toByte())
-                            vm.saveIncomingText(from, String(plain, 5, plain.size - 5, Charsets.UTF_8))
-                        else vm.saveIncoming(from, plain)
+                        // typed/file messages carry a "SKM1"+type envelope; raw audio (no envelope) = voice note
+                        val env = plain.size >= 5 && plain[0]==0x53.toByte() && plain[1]==0x4B.toByte() && plain[2]==0x4D.toByte() && plain[3]==0x31.toByte()
+                        when {
+                            env && plain[4]==1.toByte() ->
+                                vm.saveIncomingText(from, String(plain, 5, plain.size - 5, Charsets.UTF_8))
+                            env && plain[4]==2.toByte() && plain.size >= 8 -> {
+                                // type 2 = file: nameLen(2B) + name + photo(1B) + bytes
+                                val nlen = ((plain[5].toInt() and 0xFF) shl 8) or (plain[6].toInt() and 0xFF)
+                                if (7 + nlen + 1 <= plain.size) {
+                                    val name = String(plain, 7, nlen, Charsets.UTF_8)
+                                    val photo = plain[7 + nlen].toInt() != 0
+                                    val fb = plain.copyOfRange(7 + nlen + 1, plain.size)
+                                    vm.saveIncomingFile(from, name, photo, fb)
+                                    try { saveDownload(name, fb) } catch (e: Exception) {}   // also drop a copy in SK Downloader
+                                }
+                            }
+                            else -> vm.saveIncoming(from, plain)
+                        }
                         got++
                     }
                 } catch (e: Exception) {}
             }
-            main.post { if (got > 0) toast("$got nayi voice message aayi"); onDone?.invoke() }
+            main.post { if (got > 0) toast("$got nayi message aayi"); onDone?.invoke() }
         }
     }
 
@@ -1457,12 +1552,31 @@ class CallActivity : Activity(), CallUi {
                 val name = queryName(uri)
                 val type = contentResolver.getType(uri) ?: ""
                 val photo = type.startsWith("image/")
-                main.post {
-                    mgr.sendFile(name, photo, bytes)
-                    addChat("Main ne bheja: 📎 $name")
-                    if (photo) BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { addChatImage(it) }
+                if (mgr.inCall) {
+                    // during a call → send straight to the other phone over the encrypted call link
+                    main.post {
+                        mgr.sendFile(name, photo, bytes)
+                        addChat("Main ne bheja: 📎 $name")
+                        if (photo) BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { addChatImage(it) }
+                    }
+                } else {
+                    // from a contact's chat thread → send via the E2E mailbox (works even if they're offline)
+                    val c = threadContact
+                    if (c != null) sendFileOffline(c, name, photo, bytes)
+                    else main.post { toast("Pehle contact ka chat kholein") }
                 }
             } catch (e: Exception) { main.post { toast("File bhej nahi saka") } }
+        }
+    }
+
+    /** Open a received/sent attachment: save it into the SK Downloader folder and tell the user. */
+    private fun openAttachment(id: String, name: String) {
+        net.execute {
+            val f = vm.attFile(id)
+            val bytes = try { if (f.exists()) f.readBytes() else null } catch (e: Exception) { null }
+            if (bytes == null) { main.post { toast("File nahi mili") }; return@execute }
+            val ok = saveDownload(name.ifBlank { "file_$id" }, bytes)
+            main.post { toast(if (ok) "📎 ${name.ifBlank { "File" }} — SK Downloader folder mein save ho gaya" else "Save nahi ho saka") }
         }
     }
 
