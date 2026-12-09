@@ -56,7 +56,7 @@ jobs:
           VERSION_CODE: ${{ github.run_number }}
         run: |
           DST=apps/sk-find/app/src/main/java/pk/sktech/ytdl; mkdir -p "$DST"
-          cp "$SRC"/RemoteClient.kt "$SRC"/SkAccount.kt "$SRC"/AppLock.kt "$SRC"/SkLoc.kt "$SRC"/LocationService.kt "$SRC"/FindActivity.kt "$DST"/
+          cp "$SRC"/RemoteClient.kt "$SRC"/SkAccount.kt "$SRC"/AppLock.kt "$SRC"/SkLoc.kt "$SRC"/LocationService.kt "$SRC"/FindActivity.kt "$SRC"/Ringer.kt "$DST"/
           python3 tools/genicons.py find apps/sk-find/app/src/main/res
           rm -f apps/sk-find/app/src/main/res/ic_launcher_store.png
           cd apps/sk-find

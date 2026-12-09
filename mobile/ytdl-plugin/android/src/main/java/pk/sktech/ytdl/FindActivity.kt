@@ -18,6 +18,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.webkit.WebView
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -43,6 +44,7 @@ class FindActivity : Activity() {
     private val client by lazy { RemoteClient(this) }
     private var web: WebView? = null
     private var listView: LinearLayout? = null
+    private val selected = linkedSetOf<String>()   // SK IDs currently ticked to show on the map together
     private var busy: AlertDialog? = null
     private var prompting = false
     private val REQ_LOCK = 9120
@@ -232,19 +234,16 @@ class FindActivity : Activity() {
     // =============================================================== map
     private fun mapScreen() {
         requestLocThenStart()
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#0b1220")) }
-        val w = WebView(this).apply {
-            settings.javaScriptEnabled = true; settings.domStorageEnabled = true
-            setBackgroundColor(Color.parseColor("#0b1220"))
-            loadDataWithBaseURL("https://skfind.local/", MAP_HTML, "text/html", "utf-8", null)
-        }
-        web = w
-        root.addView(w, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        // Map sits in a SMALL window on top; the SK-ID contacts list fills the rest below — like the
+        // user asked. Tap a contact to see their location; tick several to see them all together.
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")) }
 
-        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(Color.argb(220, 11, 18, 32)); setPadding(dp(10), dp(8), dp(10), dp(8)) }
+        // ---- top bar: Back + title + Sharing + settings ----
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(Color.parseColor("#111c33")); setPadding(dp(6), dp(6), dp(6), dp(6)) }
+        bar.addView(Button(this).apply { text = "←"; textSize = 18f; setTextColor(Color.WHITE); isAllCaps = false; background = null; setOnClickListener { finish() } })
         bar.addView(tv("📍 Find Me", 18f, bold = true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         val shareBtn = Button(this)
-        fun paintShare() { shareBtn.text = if (LocationService.isSharing(this)) "📡 Sharing: On" else "🚫 Sharing: Off" }
+        fun paintShare() { shareBtn.text = if (LocationService.isSharing(this)) "📡 On" else "🚫 Off" }
         shareBtn.setTextColor(Color.WHITE); shareBtn.isAllCaps = false
         shareBtn.setOnClickListener {
             val on = !LocationService.isSharing(this); LocationService.setSharing(this, on); paintShare()
@@ -254,13 +253,23 @@ class FindActivity : Activity() {
         paintShare()
         bar.addView(shareBtn)
         bar.addView(Button(this).apply { text = "⚙"; setTextColor(Color.WHITE); isAllCaps = false; setOnClickListener { settingsMenu() } })
-        root.addView(bar, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
+        col.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.argb(220, 11, 18, 32)); setPadding(dp(8), dp(8), dp(8), dp(8)) }
+        // ---- small map on top ----
+        val w = WebView(this).apply {
+            settings.javaScriptEnabled = true; settings.domStorageEnabled = true
+            setBackgroundColor(Color.parseColor("#0b1220"))
+            loadDataWithBaseURL("https://skfind.local/", MAP_HTML, "text/html", "utf-8", null)
+        }
+        web = w
+        col.addView(w, LinearLayout.LayoutParams(MATCH_PARENT, 0, 0.52f))
+
+        // ---- contacts list below ----
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(8), dp(6), dp(8), dp(12)) }
         listView = list
-        root.addView(list, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
+        col.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 0.48f))
 
-        setContentView(root)
+        setContentView(col)
         LocBus.listener = { members -> main.post { render(members) } }
         render(LocBus.snapshot())
     }
@@ -326,34 +335,91 @@ class FindActivity : Activity() {
     }
 
     private fun render(members: List<LocBus.Member>) {
+        // push every known location to the map, then apply whatever the user has ticked
         val arr = JSONArray()
         for (m in members) arr.put(JSONObject().put("id", m.id).put("name", m.name).put("lat", m.lat).put("lon", m.lon).put("acc", m.acc).put("me", m.me).put("ts", m.ts))
         web?.evaluateJavascript("setMembers(${arr});", null)
+        applyMapSelection()
+
         val list = listView ?: return
         list.removeAllViews()
-        if (members.isEmpty()) { list.addView(tv("Abhi kisi ki location nahi aayi. Aapke SK Call contacts yahan khud aa jayenge jab wo SK Find par Sharing on karenge. (Ya ⚙ se family group banayein.)", 13f, Color.LTGRAY)); return }
-        // "show whole group" reset — handy after viewing one person's single location
-        list.addView(tv("👥 Sab (poora group) dekhein", 14f, Color.parseColor("#93c5fd")).apply {
-            setPadding(dp(8), dp(6), dp(8), dp(6)); setOnClickListener { web?.evaluateJavascript("showAll();", null); toast("Poora group") }
+
+        // ---- you ----
+        val me = members.firstOrNull { it.me }
+        list.addView(sectionLabel("Aap"))
+        list.addView(tv("📱 ${acct.displayName().ifBlank { acct.handle() }}  ·  " +
+            (if (LocationService.isSharing(this)) "Share: ON" else "Share: OFF") +
+            (if (me != null) "  ·  ${ago(me.ts)}" else ""), 14f).apply {
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setOnClickListener { if (me != null) web?.evaluateJavascript("focusOn('${me.id}');", null) else toast("Apni location ke liye Share ON karein aur location on karein") }
         })
-        for (m in members) {
-            list.addView(tv("${if (m.me) "📱 " else "👤 "}${m.name}  ·  ${ago(m.ts)}", 15f).apply {
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                // tap = zoom to this person; long-press = single-location mode (only this person on the map)
-                setOnClickListener { web?.evaluateJavascript("focusOn('${m.id}');", null) }
-                setOnLongClickListener {
-                    dlg().setTitle(m.name)
-                        .setItems(arrayOf("📍 Sirf isi ki location (single)", "🔍 Map par zoom", "👥 Poora group")) { _, i ->
-                            when (i) {
-                                0 -> { web?.evaluateJavascript("showOnly('${m.id}');", null); toast("Sirf ${m.name}") }
-                                1 -> web?.evaluateJavascript("focusOn('${m.id}');", null)
-                                2 -> { web?.evaluateJavascript("showAll();", null); toast("Poora group") }
-                            }
-                        }.setNegativeButton("Cancel", null).show()
-                    true
-                }
-            })
+
+        // ---- SK-ID contacts (tick several to see together) ----
+        list.addView(sectionLabel("Contacts  ·  tick karke 2-3 ko ek saath dekhein"))
+        val contacts = loadFindContacts()
+        if (contacts.isEmpty()) {
+            list.addView(tv("Abhi koi contact nahi. SK Call mein jo SK ID contacts add kiye hue hain wahi yahan aate hain — SK Call khol kar contact add karein.", 13f, Color.LTGRAY).apply { setPadding(dp(8), dp(8), dp(8), dp(8)) })
+            return
         }
+        for ((h, nm) in contacts) list.addView(contactRow(h, nm, members.firstOrNull { it.id == "ct:$h" }))
+
+        // quick reset to clear the ticks and show everyone again
+        list.addView(tv("👥 Sab dekhein (ticks hatayein)", 14f, Color.parseColor("#93c5fd")).apply {
+            setPadding(dp(8), dp(12), dp(8), dp(6))
+            setOnClickListener { selected.clear(); render(LocBus.snapshot()) }
+        })
+    }
+
+    private fun sectionLabel(s: String) = tv(s, 13f, Color.parseColor("#93c5fd"), bold = true).apply { setPadding(dp(8), dp(12), dp(8), dp(4)) }
+
+    /** The SK-ID contacts (same ones added in SK Call), minus ourselves. */
+    private fun loadFindContacts(): List<Pair<String, String>> {
+        val out = mutableListOf<Pair<String, String>>()
+        try {
+            val my = acct.handle().trim().lowercase()
+            val a = JSONArray(getSharedPreferences("sk_call_contacts", Context.MODE_PRIVATE).getString("list", "[]"))
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i); val h = o.optString("handle").trim().lowercase()
+                if (h.isNotBlank() && h != my) out.add(h to o.optString("name").ifBlank { h })
+            }
+        } catch (e: Exception) {}
+        return out.distinctBy { it.first }
+    }
+
+    /** One contact row: tick (multi-select) + name/status + 🔔 ring. */
+    private fun contactRow(h: String, nm: String, m: LocBus.Member?): View {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(2), dp(4), dp(2), dp(4)) }
+        row.addView(CheckBox(this).apply {
+            isChecked = selected.contains(h)
+            setOnCheckedChangeListener { _, on -> if (on) selected.add(h) else selected.remove(h); applyMapSelection() }
+        })
+        val live = m != null && System.currentTimeMillis() - m.ts < 60_000
+        val status = when {
+            m == null -> "⚪ Location abhi nahi — unka SK Find on nahi"
+            live -> "🟢 Live  ·  ${ago(m.ts)}"
+            else -> "⚪ Aakhri bar ${ago(m.ts)}"
+        }
+        val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; isClickable = true
+            setOnClickListener { if (m != null) web?.evaluateJavascript("focusOn('ct:$h');", null) else toast("${nm.ifBlank { h }} ki location abhi nahi aayi") }
+        }
+        info.addView(tv("👤 ${nm.ifBlank { h }}", 15f))
+        info.addView(tv("SK ID $h  ·  $status", 12f, if (live) Color.parseColor("#34d399") else Color.LTGRAY))
+        row.addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        row.addView(Button(this).apply {
+            text = "🔔"; textSize = 20f; isAllCaps = false; background = null
+            setOnClickListener {
+                LocationService.ring(this@FindActivity, h)
+                toast("🔔 ${nm.ifBlank { h }} ko ring bheji — agar unka SK Find on hai to unke phone par bajegi")
+            }
+        })
+        return row
+    }
+
+    /** Show on the map only the ticked contacts (plus you); nothing ticked = show everyone. */
+    private fun applyMapSelection() {
+        if (selected.isEmpty()) { web?.evaluateJavascript("showAll();", null); return }
+        val ids = JSONArray(); for (h in selected) ids.put("ct:$h")
+        web?.evaluateJavascript("showSet(${ids});", null)
     }
 
     private fun ago(ts: Long): String {
@@ -430,11 +496,12 @@ class FindActivity : Activity() {
 <body><div id="map"></div><script>
 var map=L.map('map',{zoomControl:true}).setView([24.86,67.0],11);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
-var markers={}, firstFit=true, onlyId=null, lastList=[];
+var markers={}, firstFit=true, onlyId=null, onlySet=null, lastList=[];
 function setMembers(list){
   lastList=list;
-  // when a single person is selected, only show that one on the map
-  var shown = onlyId ? list.filter(function(m){return m.id==onlyId;}) : list;
+  // onlyId = single person; onlySet = a chosen group of ticked contacts (you are always kept); else all
+  var shown = onlyId ? list.filter(function(m){return m.id==onlyId;})
+            : (onlySet ? list.filter(function(m){return m.me || onlySet.indexOf(m.id)>=0;}) : list);
   var ids={};
   shown.forEach(function(m){
     ids[m.id]=1;
@@ -451,9 +518,11 @@ function setMembers(list){
 }
 function focusOn(id){ if(markers[id]){ map.setView(markers[id].getLatLng(),16); markers[id].openPopup(); } }
 // single-location mode: show only this person
-function showOnly(id){ onlyId=id; firstFit=true; setMembers(lastList); }
-// back to the whole family group
-function showAll(){ onlyId=null; firstFit=true; setMembers(lastList); }
+function showOnly(id){ onlyId=id; onlySet=null; firstFit=true; setMembers(lastList); }
+// show a chosen set of ticked contacts together (plus you)
+function showSet(ids){ onlySet=(ids&&ids.length)?ids:null; onlyId=null; firstFit=true; setMembers(lastList); }
+// back to everyone
+function showAll(){ onlyId=null; onlySet=null; firstFit=true; setMembers(lastList); }
 function escapeHtml(s){ return (s||'').replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
 </script></body></html>
 """.trimIndent()

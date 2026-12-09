@@ -61,6 +61,15 @@ class LocationService : Service(), LocationListener {
     @SuppressLint("MissingPermission")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) { stopSelf(); return START_NOT_STICKY }
+        if (intent?.action == RING) {
+            startFg()   // we were started via startForegroundService, so we must post a notification
+            val h = intent.getStringExtra("handle")?.trim()?.lowercase()
+            val wasRunning = LocBus.running
+            if (!h.isNullOrBlank()) sendRing(h)
+            // if we only woke up to send a ring, don't keep the location service alive afterwards
+            if (!wasRunning) { main.postDelayed({ if (!LocBus.running) stopSelf() }, 3000); return START_NOT_STICKY }
+            return START_STICKY
+        }
         startFg()
         LocBus.running = true
         myId = RemoteClient.hex(client.deviceId).take(16)
@@ -197,10 +206,71 @@ class LocationService : Service(), LocationListener {
         try {
             val j = JSONObject(String(plain, Charsets.UTF_8))
             if (j.optString("from").trim().lowercase() == myHandle) return   // our own echo
+            if (j.optBoolean("ring")) { main.post { notifyRing(p.name.ifBlank { j.optString("name", p.handle) }) }; return }
             // key the member on the contact handle so the name stays stable (fall back to contact's saved name)
             LocBus.update(LocBus.Member("ct:${p.handle}", p.name.ifBlank { j.optString("name", p.handle) },
                 j.optDouble("lat"), j.optDouble("lon"), j.optDouble("acc"), j.optLong("ts"), false))
         } catch (e: Exception) {}
+    }
+
+    // ---------------------------------------------------------------- ring a contact
+    /** Send a one-off "ring" to a contact over their private E2E room so their phone alerts them. */
+    private fun sendRing(targetHandle: String) {
+        Thread {
+            try {
+                val myH = getSharedPreferences("sk_acct", Context.MODE_PRIVATE).getString("handle", "")?.trim()?.lowercase() ?: ""
+                if (myH.isBlank()) return@Thread
+                val peer = peers.firstOrNull { it.handle == targetHandle } ?: loadPeerByHandle(targetHandle) ?: return@Thread
+                val nm = prefs(this).getString("my_name", myH) ?: myH
+                val j = JSONObject().put("ring", true).put("from", myH).put("name", nm).put("ts", System.currentTimeMillis())
+                val sealed = client.sealPair(peer.pub, j.toString().toByteArray(Charsets.UTF_8)) ?: return@Thread
+                val existing = contactWs[targetHandle]
+                if (existing != null) { try { existing.send(sealed.toByteString()) } catch (e: Exception) {}; return@Thread }
+                // not currently watching them — open a short-lived socket just to deliver the ring
+                val room = RemoteClient.pairLocRoom(myH, targetHandle)
+                http.newWebSocket(Request.Builder().url("${RemoteClient.RELAY_URL}/g/$room").build(), object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        try { webSocket.send(sealed.toByteString()) } catch (e: Exception) {}
+                        main.postDelayed({ try { webSocket.close(1000, null) } catch (e: Exception) {} }, 2000)
+                    }
+                })
+            } catch (e: Exception) {}
+        }.start()
+    }
+
+    private fun loadPeerByHandle(h: String): Peer? {
+        try {
+            val a = JSONArray(getSharedPreferences("sk_call_contacts", Context.MODE_PRIVATE).getString("list", "[]"))
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                if (o.optString("handle").trim().lowercase() == h) {
+                    val pub = o.optString("pub"); if (pub.isNotBlank()) return Peer(h, o.optString("name").ifBlank { h }, pub)
+                }
+            }
+        } catch (e: Exception) {}
+        return null
+    }
+
+    /** A contact rang us: ring the phone + a high-priority notice so we open SK Find. */
+    private fun notifyRing(who: String) {
+        try { Ringer.incoming(this) } catch (e: Exception) {}
+        main.postDelayed({ try { Ringer.stop() } catch (e: Exception) {} }, 8000)
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val ch = "sk_find_ring"
+        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(ch) == null) {
+            val c = NotificationChannel(ch, "SK Find ring", NotificationManager.IMPORTANCE_HIGH)
+            c.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            nm.createNotificationChannel(c)
+        }
+        val open = PendingIntent.getActivity(this, 7, Intent(this, FindActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, ch) else @Suppress("DEPRECATION") Notification.Builder(this)
+        b.setContentTitle("📍 $who aap ko dhoond raha hai")
+            .setContentText("Location dekhna chahte hain — SK Find khol kar location on karein")
+            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setAutoCancel(true).setContentIntent(open).setFullScreenIntent(open, true)
+        if (Build.VERSION.SDK_INT < 26) @Suppress("DEPRECATION") b.setPriority(Notification.PRIORITY_MAX)
+        try { nm.notify(4141, b.build()) } catch (e: Exception) {}
     }
 
     // ---------------------------------------------------------------- shared
@@ -246,6 +316,14 @@ class LocationService : Service(), LocationListener {
         private const val NOTIF_ID = 4140
         private const val CHANNEL = "sk_find"
         const val STOP = "pk.sktech.ytdl.FIND_STOP"
+        const val RING = "pk.sktech.ytdl.FIND_RING"
+
+        /** Alert a contact: makes their phone ring + a high-priority notice, so they open SK Find and
+         *  share/check location. Only reaches them if their SK Find is running (location on). */
+        fun ring(ctx: Context, handle: String) {
+            val i = Intent(ctx, LocationService::class.java).setAction(RING).putExtra("handle", handle)
+            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
+        }
 
         fun prefs(ctx: Context) = ctx.getSharedPreferences("sk_loc", Context.MODE_PRIVATE)
         fun isConfigured(ctx: Context) = !prefs(ctx).getString("email", "").isNullOrBlank() && !prefs(ctx).getString("pw", "").isNullOrBlank()
