@@ -442,6 +442,13 @@ class YtdlPlugin : Plugin() {
                 req.addCommands(args)
                 req.addOption("--no-playlist")
                 req.addOption("--no-mtime")
+                // Network resilience: a transient "[Errno 111] Connection refused" / timeout (weak phone
+                // net, or a server that briefly refuses) should auto-retry instead of failing the whole
+                // download. These make yt-dlp keep trying the connection and each fragment a few times.
+                req.addOption("--retries", "15")
+                req.addOption("--fragment-retries", "15")
+                req.addOption("--retry-sleep", "3")
+                req.addOption("--socket-timeout", "30")
                 req.addOption("-o", work.absolutePath + "/%(title).80B [%(id)s].%(ext)s")
                 YoutubeDL.execute(req, id, false) { progress, eta, line ->
                     active[id]?.percent = progress.toDouble()
