@@ -17,6 +17,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -43,6 +44,7 @@ class FindActivity : Activity() {
     private val acct by lazy { SkAccount(this) }
     private val client by lazy { RemoteClient(this) }
     private var web: WebView? = null
+    private var mapReady = false   // Leaflet loaded? guard JS calls until the page is ready
     private var listView: LinearLayout? = null
     private val selected = linkedSetOf<String>()   // SK IDs currently ticked to show on the map together
     private var busy: AlertDialog? = null
@@ -256,9 +258,17 @@ class FindActivity : Activity() {
         col.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         // ---- small map on top ----
+        mapReady = false
         val w = WebView(this).apply {
             settings.javaScriptEnabled = true; settings.domStorageEnabled = true
             setBackgroundColor(Color.parseColor("#0b1220"))
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    // Leaflet is loaded now — push whatever we already know so markers appear
+                    mapReady = true
+                    main.post { render(LocBus.snapshot()) }
+                }
+            }
             loadDataWithBaseURL("https://skfind.local/", MAP_HTML, "text/html", "utf-8", null)
         }
         web = w
@@ -338,8 +348,10 @@ class FindActivity : Activity() {
         // push every known location to the map, then apply whatever the user has ticked
         val arr = JSONArray()
         for (m in members) arr.put(JSONObject().put("id", m.id).put("name", m.name).put("lat", m.lat).put("lon", m.lon).put("acc", m.acc).put("me", m.me).put("ts", m.ts))
-        web?.evaluateJavascript("setMembers(${arr});", null)
-        applyMapSelection()
+        if (mapReady) {           // only touch the map once Leaflet has loaded (else it re-runs on onPageFinished)
+            web?.evaluateJavascript("setMembers(${arr});", null)
+            applyMapSelection()
+        }
 
         val list = listView ?: return
         list.removeAllViews()
@@ -417,6 +429,7 @@ class FindActivity : Activity() {
 
     /** Show on the map only the ticked contacts (plus you); nothing ticked = show everyone. */
     private fun applyMapSelection() {
+        if (!mapReady) return    // will be applied by render() once the map is ready
         if (selected.isEmpty()) { web?.evaluateJavascript("showAll();", null); return }
         val ids = JSONArray(); for (h in selected) ids.put("ct:$h")
         web?.evaluateJavascript("showSet(${ids});", null)

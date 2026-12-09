@@ -304,8 +304,8 @@ class RemoteActivity : Activity() {
     private fun sendView() {
         val internet = conn?.viaInternet == true
         val (w, q) = when (quality()) {
-            1 -> 900 to 32; 2 -> 1200 to 42; 3 -> 1600 to 60; 4 -> 2560 to 80
-            else -> if (internet) 960 to 38 else 1440 to 55 // Auto: lighter through the internet = less delay
+            1 -> 1100 to 45; 2 -> 1366 to 58; 3 -> 1800 to 72; 4 -> 2560 to 88
+            else -> if (internet) 1366 to 58 else 1800 to 72 // Auto: readable text, still smooth
         }
         send(JSONObject().put("t", "view").put("monitor", monitor).put("w", w).put("q", q))
     }
@@ -343,7 +343,7 @@ class RemoteActivity : Activity() {
         }
         val padPanel = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.parseColor("#0f172a"))
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setPadding(dp(4), dp(4), dp(4), dp(4)); visibility = View.GONE
             addView(pad, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
             addView(buttons, LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT))
         }
@@ -353,10 +353,12 @@ class RemoteActivity : Activity() {
             addView(padPanel, LinearLayout.LayoutParams(MATCH_PARENT, dp(if (resources.configuration.orientation == 2) 110 else 150)))
         }
         root.addView(column, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        fun applyPadMode(on: Boolean) { screen.padMode = on; padPanel.visibility = if (on) View.VISIBLE else View.GONE; screen.invalidate() }
+        // padMode = the picture itself acts as a touchpad (slide = move cursor, tap = click, hold = right-click).
+        // The button pad below is a separate, optional panel (toggle in the bar) — it stays hidden by default.
+        fun applyPadMode(on: Boolean) { screen.padMode = on; screen.invalidate() }
         val phoneHost = c.kind == "phone"
         viewerPhoneHost = phoneHost
-        applyPadMode(if (phoneHost) false else prefs.getBoolean("touchpad", false))
+        applyPadMode(if (phoneHost) false else prefs.getBoolean("touchpad", true))
 
         // invisible text box that receives the phone keyboard
         val kb = EditText(this).apply {
@@ -408,12 +410,17 @@ class RemoteActivity : Activity() {
             kb.requestFocus()
             (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(kb, InputMethodManager.SHOW_IMPLICIT)
         })
-        bar.addView(chip(if (prefs.getBoolean("touchpad", false)) "🖱 Touchpad: On" else "👆 Touch: Direct") {
+        bar.addView(chip(if (prefs.getBoolean("touchpad", true)) "🖱 Touchpad: On" else "👆 Touch: Direct") {
             val on = !screen.padMode
             prefs.edit().putBoolean("touchpad", on).apply()
             applyPadMode(on)
             (it as Button).text = if (on) "🖱 Touchpad: On" else "👆 Touch: Direct"
-            toast(if (on) "🖱 Touchpad: slide a finger to move the mouse, tap to click" else "👆 Direct: tap where you want to click")
+            toast(if (on) "🖱 Touchpad: picture pe ungli slide = mouse, tap = click, daba kar rakhein = right-click" else "👆 Direct: jahan tap karein wahan click")
+        })
+        bar.addView(chip("⬛ Buttons") {
+            val show = padPanel.visibility != View.VISIBLE
+            padPanel.visibility = if (show) View.VISIBLE else View.GONE
+            (it as Button).text = if (show) "⬛ Buttons: On" else "⬛ Buttons"
         })
         bar.addView(chip("Keys") { keysBar.visibility = if (keysBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE })
         if (c.monitors > 1) bar.addView(chip("🖥 Screen 1/${c.monitors}") {
@@ -659,9 +666,9 @@ class RemoteActivity : Activity() {
         dlg().setTitle("How to control").setMessage(
             "👆 Direct mode:\n• Tap = click\n• Double-tap = double-click\n• Long-press = right-click\n" +
                 "• Drag with one finger = hold the mouse button and move (select, move windows)\n\n" +
-                "🖱 Touchpad mode (button in the bar):\n• Slide one finger (on the picture or the pad below it) = move the mouse\n" +
-                "• Tap = click where the mouse is; double-tap = double-click\n• Long-press, then slide = drag / select text\n" +
-                "• Left (hold) + slide on the pad = drag; Right = right-click\n\n" +
+                "🖱 Touchpad mode (ON by default):\n• Slide one finger on the picture = move the mouse\n" +
+                "• Tap = click where the mouse is; double-tap = double-click\n• Press & hold = right-click (menu)\n" +
+                "• ⬛ Buttons = show the pad + Left/Right buttons below; Left (hold) + slide = drag / select\n\n" +
                 "• Two fingers up/down = scroll\n• Pinch = zoom in/out; with zoom, two fingers move the picture\n" +
                 "• ⌨ Keyboard = type on the computer; Keys = Ctrl+C, Ctrl+V, arrows, Esc, Alt+Tab…\n• ☰ shows/hides the bar"
         ).setPositiveButton("OK", null).show()
@@ -725,7 +732,12 @@ class RemoteActivity : Activity() {
                 override fun onDown(e: MotionEvent) = true
                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean { clickAtCursor("left", 1); return true }
                 override fun onDoubleTap(e: MotionEvent): Boolean { clickAtCursor("left", 2); return true }
-                override fun onLongPress(e: MotionEvent) { if (!moving && !held) { lpDrag = true; leftButton(true) } }
+                override fun onLongPress(e: MotionEvent) {
+                    if (!moving && !held) {
+                        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                        clickAtCursor("right", 1) // press & hold = right-click (menu)
+                    }
+                }
             })
             fun touch(e: MotionEvent): Boolean {
                 g.onTouchEvent(e)

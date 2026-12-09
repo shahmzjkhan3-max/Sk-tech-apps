@@ -399,8 +399,8 @@ class RemoteHost(
         @Volatile var alive = true
         val window = 5                       // frames allowed in flight: smaller = lower delay
         val slots = java.util.concurrent.Semaphore(window)
-        var maxWidth = 1280
-        var quality = 55
+        var maxWidth = 1600
+        var quality = 70
         var dx = 0.0; var dy = 0.0; var mx = 0.0; var my = 0.0; var downAt = 0L
         @Volatile var audioListener: ((ByteArray) -> Unit)? = null
         fun close() {
