@@ -72,6 +72,7 @@ class RemoteHost(
     private val name = (Build.MANUFACTURER.replaceFirstChar { it.uppercase() } + " " + Build.MODEL).take(60)
 
     @Volatile private var running = false
+    @Volatile private var reconnectFast = false
     private var server: ServerSocket? = null
     private var relayWs: WebSocket? = null
     private val sessions = ConcurrentHashMap.newKeySet<Session>()
@@ -114,6 +115,17 @@ class RemoteHost(
         try { relayWs?.close(1000, null) } catch (e: Exception) {}
         sessions.toList().forEach { it.close() }
         sessions.clear()
+    }
+
+    /** Network just came back (Wi-Fi⇄mobile switch, or waking from Doze): the presence WebSocket is
+     *  very likely half-dead but okhttp won't notice for ~20s (its ping interval), and during that
+     *  window an incoming call silently misses this phone. So tear the socket down now and let
+     *  relayLoop reconnect immediately (no back-off), restoring presence within the relay's ring window.
+     *  Safe + cheap to call on every connectivity change. */
+    fun reconnectNow() {
+        if (!running) return
+        reconnectFast = true
+        try { relayWs?.close(1000, "net-changed") } catch (e: Exception) {}
     }
 
     // ---------- same Wi-Fi: TCP ----------
@@ -169,7 +181,11 @@ class RemoteHost(
             relayWs = null
             // Reconnect quickly so a dropped presence socket (network blip / phone waking) comes back fast
             // and a caller ringing right now still reaches this phone within the relay's ring window.
-            if (running) try { Thread.sleep(1200) } catch (e: InterruptedException) { break }
+            // If the drop was because the network just changed (reconnectNow), skip the back-off entirely.
+            if (running) {
+                if (reconnectFast) { reconnectFast = false }
+                else try { Thread.sleep(1200) } catch (e: InterruptedException) { break }
+            }
         }
     }
 

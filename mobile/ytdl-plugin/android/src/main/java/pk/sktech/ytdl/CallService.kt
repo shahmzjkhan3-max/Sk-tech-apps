@@ -10,6 +10,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -30,8 +33,38 @@ class CallService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
     private var guard: Runnable? = null
+    private var netCb: ConnectivityManager.NetworkCallback? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    /** Watch for the network coming back (Wi-Fi⇄mobile switch, flight-mode off, waking from Doze).
+     *  The moment connectivity returns, force the presence socket to reconnect immediately instead of
+     *  waiting ~20s for okhttp to notice the old socket died — that 20s gap is exactly when WhatsApp-
+     *  style "call aayi hi nahi" happens. Also re-stamp lastSeen so the caller sees us online again. */
+    private fun startNetWatch() {
+        if (netCb != null) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) { kick() }
+                override fun onCapabilitiesChanged(network: Network, caps: android.net.NetworkCapabilities) { kick() }
+                private fun kick() {
+                    try { host?.reconnectNow() } catch (e: Exception) {}
+                    io.execute { try { val a = SkAccount(applicationContext); if (a.isLoggedIn()) a.heartbeat() } catch (e: Exception) {} }
+                }
+            }
+            val req = NetworkRequest.Builder()
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+            cm.registerNetworkCallback(req, cb)
+            netCb = cb
+        } catch (e: Exception) {}
+    }
+
+    private fun stopNetWatch() {
+        val cb = netCb ?: return
+        try { (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(cb) } catch (e: Exception) {}
+        netCb = null
+    }
 
     /** While we keep this phone reachable, poll the registry: if the admin has BLOCKED this account,
      *  drop offline immediately (stop hosting, end any call) so a blocked user truly can't be reached
@@ -72,13 +105,14 @@ class CallService : Service() {
             OFFLINE -> {
                 setOnline(this, false)
                 stopGuard()
+                stopNetWatch()
                 stopHost()
                 if (!CallManager.get(this).inCall && !GroupCall.get().inGroup) { stopSelf(); return START_NOT_STICKY }
             }
             CALL -> {
                 startFg(intent.getStringExtra("text") ?: "Call")
                 ensureHostIfOnline()
-                if (isOnline(this)) startGuard()
+                if (isOnline(this)) { startGuard(); startNetWatch() }
                 return START_STICKY
             }
             ENDCALL -> {
@@ -95,6 +129,7 @@ class CallService : Service() {
                 startFg("Available for calls")
                 ensureHost()
                 startGuard()
+                startNetWatch()
                 return START_STICKY
             }
         }
@@ -169,7 +204,7 @@ class CallService : Service() {
         super.onTaskRemoved(rootIntent)
     }
 
-    override fun onDestroy() { stopGuard(); stopHost(); super.onDestroy() }
+    override fun onDestroy() { stopGuard(); stopNetWatch(); stopHost(); super.onDestroy() }
 
     companion object {
         private const val NOTIF_ID = 4130
