@@ -974,13 +974,14 @@ class CallActivity : Activity(), CallUi {
                         background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Color.parseColor(if (out) "#005C4B" else "#1F2C34")) }
                         setPadding(dp(3), dp(3), dp(3), dp(3))
                         layoutParams = LinearLayout.LayoutParams(dp(190), WRAP_CONTENT)
-                        setOnClickListener { openAttachment(id, fname) }
-                        setOnLongClickListener { vm.delete(id); contactThread(c, refresh = false); true }
+                        setOnClickListener { showPhotoFull(id) }                               // tap → open/view in-app
+                        setOnLongClickListener { attachmentMenu(c, id, fname, true); true }    // long-press → menu
                     }
                     thread.addView(LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL; gravity = if (out) Gravity.END else Gravity.START
                         layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) }
                         addView(img)
+                        addView(dlArrow { attachmentMenu(c, id, fname, true) })                // ⬇ → Save/Delete
                         tickView(n)?.let { addView(it) }
                     })
                     continue
@@ -1009,16 +1010,20 @@ class CallActivity : Activity(), CallUi {
                 setPadding(dp(12), dp(8), dp(12), dp(8))
                 background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.parseColor(if (out) "#005C4B" else "#1F2C34")) }
                 when {
-                    isCall -> setOnClickListener { pendingVideo = video; startCall(c) }   // tap a call row → call back
-                    isFile -> setOnClickListener { openAttachment(id, fname) }             // tap a file → open / save
+                    isCall -> setOnClickListener { pendingVideo = video; startCall(c) }    // tap a call row → call back
+                    isFile -> setOnClickListener { attachmentMenu(c, id, fname, false) }    // tap a file → Save/Delete menu
                     !isText -> setOnClickListener { vm.play(id) { main.post { toast("Khatam") } }; toast("Chal raha hai…") }
                 }
-                setOnLongClickListener { vm.delete(id); contactThread(c, refresh = false); true }
+                setOnLongClickListener {
+                    if (isFile) attachmentMenu(c, id, fname, false) else { vm.delete(id); contactThread(c, refresh = false) }
+                    true
+                }
             }
             thread.addView(LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = if (out) Gravity.END else Gravity.START
                 layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) }
                 addView(bubble, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                if (isFile) addView(dlArrow { attachmentMenu(c, id, fname, false) })        // ⬇ → Save/Delete
                 tickView(n)?.let { addView(it) }
             })
         }
@@ -1717,6 +1722,7 @@ class CallActivity : Activity(), CallUi {
     }
 
     /** Open a received/sent attachment: save it into the SK Downloader folder and tell the user. */
+    /** Tap on a received/sent file → SAVE it to Downloads (used by the ⬇ arrow / menu "Save"). */
     private fun openAttachment(id: String, name: String) {
         net.execute {
             val f = vm.attFile(id)
@@ -1725,6 +1731,47 @@ class CallActivity : Activity(), CallUi {
             val ok = saveDownload(name.ifBlank { "file_$id" }, bytes)
             main.post { toast(if (ok) "📎 ${name.ifBlank { "File" }} — SK Downloader folder mein save ho gaya" else "Save nahi ho saka") }
         }
+    }
+
+    /** Tap on a photo → OPEN it full-screen INSIDE the app (no download). Tap anywhere to close. */
+    private fun showPhotoFull(id: String) {
+        net.execute {
+            val bmp = try { BitmapFactory.decodeFile(vm.attFile(id).absolutePath) } catch (e: Exception) { null }
+            main.post {
+                if (bmp == null) { toast("Photo nahi mili"); return@post }
+                val iv = ImageView(this).apply {
+                    setImageBitmap(bmp); scaleType = ImageView.ScaleType.FIT_CENTER
+                    setBackgroundColor(Color.BLACK)
+                }
+                val d = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                d.setContentView(iv)
+                iv.setOnClickListener { d.dismiss() }
+                d.show()
+            }
+        }
+    }
+
+    /** The ⬇ arrow / long-press menu on an attachment: Open (photos), Save to Downloads, Delete. */
+    private fun attachmentMenu(c: Contact, id: String, name: String, isPhoto: Boolean) {
+        val items = if (isPhoto) arrayOf("👁  Open (dekhein)", "⬇  Save (Downloads)", "🗑  Delete")
+                    else          arrayOf("⬇  Save (Downloads)", "🗑  Delete")
+        AlertDialog.Builder(this)
+            .setTitle(name.ifBlank { if (isPhoto) "Photo" else "File" })
+            .setItems(items) { _, which ->
+                val label = items[which]
+                when {
+                    label.contains("Open")   -> showPhotoFull(id)
+                    label.contains("Save")   -> openAttachment(id, name)
+                    label.contains("Delete") -> { vm.delete(id); contactThread(c, refresh = false) }
+                }
+            }.show()
+    }
+
+    /** Small ⬇ arrow shown beside an attachment bubble; tap it for the Save/Delete menu. */
+    private fun dlArrow(onClick: () -> Unit) = TextView(this).apply {
+        text = "⬇"; textSize = 15f; setTextColor(Color.parseColor("#8696A0"))
+        setPadding(dp(8), dp(6), dp(8), dp(6))
+        setOnClickListener { onClick() }
     }
 
     private fun queryName(uri: android.net.Uri): String {
