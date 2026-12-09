@@ -82,6 +82,8 @@ class CallActivity : Activity(), CallUi {
     private var inAdmin = false                  // true while the admin panel is open (so Back returns to the list)
     private var adminKey: String? = null         // cached admin key for this session so Refresh never re-asks
     private var busy: AlertDialog? = null
+    private var callingDialog: AlertDialog? = null       // the "Calling… / Cancel" dialog for an outgoing call
+    @Volatile private var outgoingCancelled = false      // user tapped Cancel while the call was ringing
     private var pendingVideo = false
     private var startedAt = 0L
     private val timer = object : Runnable {
@@ -888,21 +890,31 @@ class CallActivity : Activity(), CallUi {
         inThread = true; threadContact = c
         markThreadRead(c)
         val name = c.name.ifBlank { c.handle }
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")) }
-        // top bar: back + name + voice/video call
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A"))
+            layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)   // always fill the screen
+        }
+        // top bar: ONE compact line — back + avatar + name + voice/video call + menu.
+        // Fixed height so it can never stretch into a big empty block; icon buttons are tight (no min width/height).
         col.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#1F2C34")); setPadding(dp(10), dp(10), dp(12), dp(10))
-            addView(Button(this@CallActivity).apply { text = "←"; textSize = 18f; setTextColor(Color.WHITE); isAllCaps = false; background = null; setOnClickListener { listScreen() } })
-            addView(avatar(name, 40))
+            setBackgroundColor(Color.parseColor("#1F2C34")); setPadding(dp(6), 0, dp(6), 0)
+            fun barIcon(glyph: String, onTap: () -> Unit) = TextView(this@CallActivity).apply {
+                text = glyph; textSize = 19f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(42), MATCH_PARENT)
+                setOnClickListener { onTap() }
+            }
+            addView(barIcon("←") { listScreen() })
+            addView(avatar(name, 38))
             addView(LinearLayout(this@CallActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(tv(name, 17f, Color.WHITE, bold = true)); addView(tv("SK ID ${c.handle}", 12f, waSub()))
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL
+                addView(tv(name, 16f, Color.WHITE, bold = true).apply { maxLines = 1 })
+                addView(tv("SK ID ${c.handle}", 11f, waSub()).apply { maxLines = 1 })
             }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            addView(Button(this@CallActivity).apply { text = "📞"; textSize = 18f; isAllCaps = false; background = null; setOnClickListener { pendingVideo = false; startCall(c) } })
-            addView(Button(this@CallActivity).apply { text = "🎥"; textSize = 18f; isAllCaps = false; background = null; setOnClickListener { pendingVideo = true; startCall(c) } })
-            addView(Button(this@CallActivity).apply { text = "⋮"; textSize = 18f; setTextColor(Color.WHITE); isAllCaps = false; background = null; setOnClickListener { contactMenu(c) } })
-        })
+            addView(barIcon("📞") { pendingVideo = false; startCall(c) })
+            addView(barIcon("🎥") { pendingVideo = true; startCall(c) })
+            addView(barIcon("⋮") { contactMenu(c) })
+        }, LinearLayout.LayoutParams(MATCH_PARENT, dp(56)))   // single fixed-height line
         // conversation (voice messages exchanged with this contact)
         val thread = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(10), dp(10), dp(10)) }
         val notes = vm.listFor(c.handle)
@@ -1298,11 +1310,32 @@ class CallActivity : Activity(), CallUi {
     }
 
     // ============================================================== dialling
+    /** Show the "Calling …" dialog WITH a Cancel button so the user can drop an outgoing call that is
+     *  still ringing (no need to wait for the timeout). */
+    private fun showCalling(name: String) {
+        hideCalling()
+        outgoingCancelled = false
+        callingDialog = dlg().setMessage("📞  Calling $name…  (ghanti ja rahi hai)")
+            .setCancelable(false)
+            .setNegativeButton("✖ Cancel") { _, _ -> cancelOutgoing() }
+            .show()
+    }
+    private fun hideCalling() { try { callingDialog?.dismiss() } catch (e: Exception) {}; callingDialog = null }
+    /** User cancelled the outgoing call while it was ringing: flag it (so if it connects a moment later we
+     *  hang up at once), end any session, and go back to the chat. */
+    private fun cancelOutgoing() {
+        outgoingCancelled = true
+        hideCalling()
+        try { mgr.hangup("Cancelled") } catch (e: Exception) {}
+        toast("Call cancel kar di")
+        val tc = threadContact; if (tc != null) contactThread(tc, refresh = false)
+    }
+
     private fun startCall(c: Contact, attempt: Int = 0) {
         if (acct.blockedCached()) { lockedScreen("Aapka account owner ne block kar diya hai. Owner se baat karein."); return }
         if (!ensureMicPermission()) return
         if (mgr.inCall) { toast("Pehle se ek call chal rahi hai"); return }
-        showBusy("Calling ${c.name.ifBlank { c.handle }}…  (ghanti ja rahi hai)", 34_000)
+        showCalling(c.name.ifBlank { c.handle })
         net.execute {
             // use the contact's CURRENT public key (whichever phone they're online with), then pin it
             val pub = acct.lookup(c.handle)?.pub?.ifBlank { c.pub } ?: c.pub
@@ -1310,7 +1343,11 @@ class CallActivity : Activity(), CallUi {
             var code: String? = null
             try {
                 val (conn, _) = client.connectRelay(RemoteClient.callRoomFromHandle(c.handle), null, pub, intent = "call") { }
-                main.post { hideBusy(); mgr.ui = this; mgr.startOutgoing(this, wireOf(conn), c.name.ifBlank { c.handle }, c.handle); callScreen() }
+                main.post {
+                    hideCalling()
+                    if (outgoingCancelled) { try { conn.close() } catch (e: Exception) {}; return@post }  // user cancelled while it rang
+                    mgr.ui = this; mgr.startOutgoing(this, wireOf(conn), c.name.ifBlank { c.handle }, c.handle); callScreen()
+                }
                 return@execute
             } catch (e: RemoteClient.RemoteError) {
                 code = e.code
@@ -1321,14 +1358,16 @@ class CallActivity : Activity(), CallUi {
                     else -> e.message
                 }
             } catch (e: Throwable) { last = if (!hasInternet()) "Aap ke phone ka internet band lag raha hai. Wi-Fi/data on karke dobara koshish karein." else (e.message ?: e.javaClass.simpleName) }
+            if (outgoingCancelled) { main.post { hideCalling() }; return@execute }   // user already cancelled
             // A "busy" (relay hiccup / host just reconnecting) usually works on a quick retry — do ONE
             // silent retry before bothering the user, so "kabhi lagti kabhi nahi" mostly disappears.
             if (code == "busy" && attempt < 1 && hasInternet()) {
-                main.postDelayed({ if (!mgr.inCall) startCall(c, attempt + 1) }, 1400)
+                main.postDelayed({ if (!mgr.inCall && !outgoingCancelled) startCall(c, attempt + 1) }, 1400)
                 return@execute
             }
             main.post {
-                hideBusy()
+                hideCalling()
+                if (outgoingCancelled) return@post
                 dlg().setTitle("Call na ho saki").setMessage(last ?: "Woh abhi call ke liye online nahi.\n\nUn ke phone par SK Call → “Available for calls” on hona chahiye.")
                     .setPositiveButton("Dobara") { _, _ -> startCall(c) }.setNegativeButton("Band karein", null).show()
             }
