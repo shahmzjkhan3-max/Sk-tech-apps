@@ -223,16 +223,11 @@ class CallActivity : Activity(), CallUi {
         }
         root.addView(sw, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
 
-        root.addView(card("🔢  Dial pad", "Kisi bhi SK ID / number par seedha call karein") { dialPad() })
-        val missed = vm.missedCount()
-        root.addView(card("📞  Call log" + if (missed > 0) "  ($missed missed)" else "", "Saari calls — aayi, ki, aur missed (red). Tap karke wapas call.") { callLog() })
+        // Dial / Call log / Voice ab upar WhatsApp-style tabs mein hain — yahan sirf Contacts tab ka content.
         root.addView(card("👥  Group call (2–8 bande ek saath)", if (gc.inGroup) "Jaari: ${gc.groupName} — tap karke khole" else "Ek group code se sab milkar baat karein") { groupCallScreen() })
-        val unread = vm.unplayedCount()
-        root.addView(card("🎤  Voice messages" + if (unread > 0) "  ($unread nayi)" else "", "Sunein · ek ya kai logon ko bhejein") { voiceInbox() })
         root.addView(card("❓  Istemal ka tareeqa (Guide)", "Sab kuch kaise chalana hai — Roman Urdu") { callGuide() })
 
         root.addView(tv("Contacts", 15f, waGreen(), bold = true).apply { setPadding(dp(4), dp(16), 0, dp(6)) })
-        root.addView(chatRow("Voice broadcast", "🎤 Kai logon ko — ek baar record, sab ko bhejein") { voiceToMany() })
         val contacts = loadContacts()
         if (contacts.isEmpty())
             root.addView(tv("Abhi koi contact nahi. Neeche hare button se kisi ki SK ID add karein, phir call/message.", 13f, waSub()).apply { setPadding(dp(4), dp(8), 0, dp(8)) })
@@ -243,6 +238,7 @@ class CallActivity : Activity(), CallUi {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A"))
             addView(topBar("SK Call"))
+            addView(tabBar(0))
             addView(sv)
         }
         val fab = TextView(this).apply {
@@ -382,7 +378,8 @@ class CallActivity : Activity(), CallUi {
         vm.markCallsSeen()   // opening the log clears the missed badge
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A"))
-            addView(topBar("📞 Call log", "← Wapis") { listScreen() })
+            addView(topBar("📞 Call log"))
+            addView(tabBar(2))
             addView(ScrollView(this@CallActivity).apply { addView(list) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         }
         setContentView(col)
@@ -608,6 +605,7 @@ class CallActivity : Activity(), CallUi {
             val u = users.getJSONObject(i)
             val h = u.optString("handle"); val nm = u.optString("name"); val active = u.optBoolean("active")
             val lastSeen = u.optLong("lastSeen", 0L)
+            val ver = u.optString("ver")   // app version this ID is running ("" = old app that doesn't report it)
             val online = lastSeen > 0 && now - lastSeen < 150_000   // seen within ~2.5 min = online now
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -618,6 +616,7 @@ class CallActivity : Activity(), CallUi {
             val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             info.addView(tv("${if (online) "🟢" else "⚪"} ${nm.ifBlank { h }}  ·  ${if (active) "Active" else "🔴 Blocked"}", 16f))
             info.addView(tv("SK ID $h  ·  ${if (online) "online abhi" else if (lastSeen > 0) "aakhri bar " + agoShort(now - lastSeen) else "kabhi online nahi"}", 12f, Color.LTGRAY))
+            info.addView(tv("App version: ${if (ver.isNotBlank()) "v$ver" else "purana (report nahi karta)"}", 12f, Color.parseColor("#7FB4A6")))
             row.addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             row.addView(chip(if (active) "Block" else "Activate") {
                 showBusy("…")
@@ -760,8 +759,6 @@ class CallActivity : Activity(), CallUi {
      *  name shows; if not, a Save option appears so it can be added in one tap. */
     private fun dialPad() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(16), dp(10), dp(16), dp(16)) }
-        root.addView(bigBtn("← Wapis", "#1F2C34") { listScreen() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(6) })
-        root.addView(tv("🔢 Dial pad", 22f, bold = true))
         root.addView(tv("SK ID mein number aur alphabet dono ho sakte hain — field par tap karke poora keyboard (abc + 123) khulta hai, ya niche ke number pad se digits.", 12f, waSub()).apply { setPadding(dp(2), dp(4), dp(2), 0) })
 
         val display = EditText(this).apply {
@@ -855,7 +852,13 @@ class CallActivity : Activity(), CallUi {
             }
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
 
-        setContentView(ScrollView(this).apply { addView(root); setBackgroundColor(Color.parseColor("#0B141A")) })
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A"))
+            addView(topBar("🔢 Dial pad"))
+            addView(tabBar(1))
+            addView(ScrollView(this@CallActivity).apply { addView(root) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        }
+        setContentView(col)
     }
 
     /** WhatsApp-style per-contact conversation: this contact's voice messages, with call/record actions. */
@@ -1085,10 +1088,9 @@ class CallActivity : Activity(), CallUi {
     }
 
     private fun voiceInbox() {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(16), dp(16), dp(16), dp(16)) }
-        root.addView(tv("🎤 Voice messages", 22f, bold = true))
-        root.addView(bigBtn("⟳ Naye messages check karein", "#1F2C34") { pollInbox { voiceInbox() } }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(8); bottomMargin = dp(8) })
-        root.addView(bigBtn("← Wapis", "#1F2C34") { listScreen() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(16), dp(12), dp(16), dp(16)) }
+        root.addView(bigBtn("⟳ Naye messages check karein", "#1F2C34") { pollInbox { voiceInbox() } }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        root.addView(chatRow("🎤 Voice broadcast", "Kai logon ko — ek baar record, sab ko bhejein") { voiceToMany() })
         val notes = vm.list()
         if (notes.length() == 0) root.addView(tv("Abhi koi voice message nahi.", 14f, Color.LTGRAY))
         for (i in notes.length() - 1 downTo 0) {
@@ -1100,7 +1102,13 @@ class CallActivity : Activity(), CallUi {
             row.setOnLongClickListener { vm.delete(id); voiceInbox(); true }
             root.addView(row)
         }
-        setContentView(ScrollView(this).apply { addView(root) })
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A"))
+            addView(topBar("🎤 Voice messages"))
+            addView(tabBar(3))
+            addView(ScrollView(this@CallActivity).apply { addView(root) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        }
+        setContentView(col)
     }
 
     /** Fetch the relay mailbox, decrypt each note to a local file, then run onDone on the main thread. */
@@ -1132,7 +1140,7 @@ class CallActivity : Activity(), CallUi {
         if (acct.blockedCached()) { lockedScreen("Aapka account owner ne block kar diya hai. Owner se baat karein."); return }
         if (!ensureMicPermission()) return
         if (mgr.inCall) { toast("Pehle se ek call chal rahi hai"); return }
-        showBusy("Calling ${c.name.ifBlank { c.handle }}…")
+        showBusy("Calling ${c.name.ifBlank { c.handle }}…  (ghanti ja rahi hai)", 34_000)
         net.execute {
             // use the contact's CURRENT public key (whichever phone they're online with), then pin it
             val pub = acct.lookup(c.handle)?.pub?.ifBlank { c.pub } ?: c.pub
@@ -1577,14 +1585,15 @@ class CallActivity : Activity(), CallUi {
     private fun toast(s: String) = android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_SHORT).show()
     private fun dlg() = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
     private var busyWatchdog: Runnable? = null
-    private fun showBusy(msg: String) {
+    private fun showBusy(msg: String, timeoutMs: Long = 22_000) {
         hideBusy()
-        // Cancelable so a hung network never traps the user; a watchdog also auto-closes it after 22s
-        // (longer than the relay's own 15s read timeout) and tells them to try again — this is what
-        // stops "Login ho raha hai…" sticking on screen forever when the connection stalls.
+        // Cancelable so a hung network never traps the user; a watchdog also auto-closes it after the
+        // timeout and tells them to try again — this is what stops "Login ho raha hai…" sticking on
+        // screen forever when the connection stalls. Calls pass a longer timeout so the ring (which can
+        // last ~30s while the other phone wakes up) is not cut short by this watchdog.
         busy = dlg().setMessage(msg).setCancelable(true).show()
         val w = Runnable { if (busy != null) { hideBusy(); toast("Net dheema/band lag raha hai — dobara koshish karein") } }
-        busyWatchdog = w; main.postDelayed(w, 22_000)
+        busyWatchdog = w; main.postDelayed(w, timeoutMs)
     }
     private fun hideBusy() {
         busyWatchdog?.let { main.removeCallbacks(it) }; busyWatchdog = null
@@ -1610,6 +1619,35 @@ class CallActivity : Activity(), CallUi {
                 background = GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(waGreen()) }
                 setPadding(dp(14), dp(6), dp(14), dp(6)); setOnClickListener { action() }
             })
+    }
+    /** WhatsApp-style top tab bar shared by the main sections. Tap a tab → that section opens, the
+     *  current tab stays highlighted. active: 0=Contacts 1=Dial 2=Call log 3=Voice. */
+    private fun tabBar(active: Int): LinearLayout {
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.parseColor("#1F2C34")) }
+        val unread = vm.unplayedCount(); val missed = vm.missedCount()
+        val tabs = listOf(
+            Triple(0, "👥", "Contacts"),
+            Triple(1, "🔢", "Dial"),
+            Triple(2, "📞", "Call log" + if (missed > 0) " ($missed)" else ""),
+            Triple(3, "🎤", "Voice" + if (unread > 0) " ($unread)" else "")
+        )
+        val onC = waGreen(); val offC = Color.parseColor("#8696A0")
+        for ((idx, icon, label) in tabs) {
+            val on = idx == active
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+                setPadding(dp(2), dp(8), dp(2), dp(0)); isClickable = !on
+            }
+            cell.addView(tv(icon, 18f, if (on) onC else offC).apply { gravity = Gravity.CENTER })
+            cell.addView(tv(label, 11f, if (on) onC else offC, bold = on).apply { gravity = Gravity.CENTER })
+            cell.addView(View(this).apply {
+                setBackgroundColor(if (on) onC else Color.TRANSPARENT)
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(3)).apply { topMargin = dp(6) }
+            })
+            if (!on) cell.setOnClickListener { when (idx) { 0 -> listScreen(); 1 -> dialPad(); 2 -> callLog(); else -> voiceInbox() } }
+            bar.addView(cell, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }
+        return bar
     }
     /** Round colored avatar with the first letter of a name (like WhatsApp contact circles). */
     private fun avatar(name: String, size: Int = 44): TextView {

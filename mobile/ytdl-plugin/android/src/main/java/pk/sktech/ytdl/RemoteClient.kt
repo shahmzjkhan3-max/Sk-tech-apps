@@ -282,8 +282,10 @@ class RemoteClient(private val ctx: Context) {
         private val ws: WebSocket = http.newWebSocket(Request.Builder().url("$RELAY_URL/p/$skId").build(), object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) { if (text == "ready") { isReady = true; ready.countDown() } }
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) { q.put(bytes.toByteArray()) }
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); end(null) }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { end(null) }
+            // 4408 = the relay's ring window expired with no device answering → treat as "offline"
+            // (the callee's phone never came back online in time) rather than a scary relay error.
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); end(if (code == 4408 && !isReady) "offline" else null) }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { end(if (code == 4408 && !isReady) "offline" else null) }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val code = response?.code
                 end(when {
@@ -296,7 +298,9 @@ class RemoteClient(private val ctx: Context) {
         })
 
         init {
-            if (!ready.await(25, TimeUnit.SECONDS) || !isReady) {
+            // Ring for up to ~33s — long enough that a phone waking from sleep / reconnecting its socket
+            // within the relay's 30s ring window still gets the call (matches the relay-side window).
+            if (!ready.await(33, TimeUnit.SECONDS) || !isReady) {
                 close()
                 throw RemoteError(when (failure) {
                     "offline" -> "The computer is not online right now.\n\nOn the computer: SK Downloader must be open (it can stay in the tray), the phone remote must be on, and the computer must be awake (not sleeping) with internet."

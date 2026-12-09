@@ -167,7 +167,9 @@ class RemoteHost(
             relayWs = ws
             try { latch.await() } catch (e: InterruptedException) { break }
             relayWs = null
-            if (running) try { Thread.sleep(3000) } catch (e: InterruptedException) { break }
+            // Reconnect quickly so a dropped presence socket (network blip / phone waking) comes back fast
+            // and a caller ringing right now still reaches this phone within the relay's ring window.
+            if (running) try { Thread.sleep(1200) } catch (e: InterruptedException) { break }
         }
     }
 

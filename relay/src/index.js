@@ -89,12 +89,22 @@ export class Room {
       // stale one is what keeps calls landing on the LIVE socket — leaving zombies around made calls
       // connect to a dead line and "ring but no audio". One live host per SK ID.
       for (const old of hosts) { try { old.close(4000, "replaced"); } catch (e) {} }
-      const { client } = this.accept(["host"]);
+      const { client, server } = this.accept(["host"]);
+      // A caller may already be waiting (ringing) because this phone was briefly asleep / its socket was
+      // reconnecting. Hand any still-unanswered invites to this freshly-connected host so the call lands
+      // the moment the phone comes back — this is what lets a call reach a phone that was momentarily
+      // offline, and it works for OLD app versions too (they receive the very same {t:"open"} message).
+      for (const p of this.ctx.getWebSockets("phone")) {
+        const tag = this.ctx.getTags(p).find((t) => t.startsWith("p:"));
+        if (!tag) continue;
+        const c = tag.slice(2);
+        if (this.ctx.getWebSockets("a:" + c).length) continue; // already answered by some device
+        try { server.send(JSON.stringify({ t: "open", ch: c })); } catch (e) {}
+      }
       return new Response(null, { status: 101, webSocket: client });
     }
 
     if (kind === "p") {
-      if (!hosts.length) return new Response("Host offline", { status: 404 });
       if (this.ctx.getWebSockets("phone").length >= 8) return new Response("Busy", { status: 429 });
       const c = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
       // Notify a LIVE host first. A host socket can be half-dead (its phone/app went to sleep or the
@@ -104,14 +114,18 @@ export class Room {
       // Ring EVERY live device of this SK ID (not just one). Each gets the same invite channel; whichever
       // device the user picks up first grabs the data channel (/a/<ch>) and the rest get 410 "Gone" —
       // i.e. first-to-answer wins, like a normal phone that rings on all your devices.
-      let delivered = false;
       for (const host of hosts) {
-        try { host.send(JSON.stringify({ t: "open", ch: c })); delivered = true; }
+        try { host.send(JSON.stringify({ t: "open", ch: c })); }
         catch (e) { try { host.close(1011, "dead"); } catch (x) {} }
       }
-      if (!delivered) return new Response("Host offline", { status: 404 });
+      // Keep the caller RINGING for a short window even if no host is live this instant: the callee's
+      // phone may be waking from sleep or reconnecting its socket, and when it reconnects the /h/ handler
+      // hands it this invite. That is what fixes "calling lag rahi, dobara karein" for a phone that was
+      // only briefly offline. If nobody answers within the window the alarm closes the caller (→ the app
+      // then shows "abhi online nahi" and offers a voice message). A live net on the callee is required —
+      // with no internet on their phone the call still won't arrive, which is expected.
       const { client } = this.accept(["phone", "p:" + c]);
-      await this.ctx.storage.setAlarm(Date.now() + 20000); // phone not taken by then: close it
+      await this.ctx.storage.setAlarm(Date.now() + 30000); // ring window; unanswered caller closed by alarm
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -205,6 +219,9 @@ export class Acct {
     if (op === "seen") {
       if (!rec) return Response.json({ ok: true });
       rec.lastSeen = Date.now();
+      // remember which app version this ID is running, so the owner's admin panel can show it next to
+      // the SK ID (an older app that doesn't send "ver" simply leaves it blank → shown as "purana").
+      if (typeof body.ver === "string" && body.ver) rec.ver = body.ver.slice(0, 32);
       await this.ctx.storage.put(key, rec);
       return Response.json({ ok: true, active: !rec.blocked });
     }
@@ -294,7 +311,7 @@ export class Acct {
     if (op === "list") {
       const map = await this.ctx.storage.list({ prefix: "u:" });
       const users = [];
-      for (const [k, v] of map) users.push({ handle: k.slice(2), name: v.name || "", active: !v.blocked, created: v.created || 0, lastSeen: v.lastSeen || 0 });
+      for (const [k, v] of map) users.push({ handle: k.slice(2), name: v.name || "", active: !v.blocked, created: v.created || 0, lastSeen: v.lastSeen || 0, ver: v.ver || "" });
       users.sort((a, b) => b.created - a.created);
       return Response.json({ ok: true, users });
     }

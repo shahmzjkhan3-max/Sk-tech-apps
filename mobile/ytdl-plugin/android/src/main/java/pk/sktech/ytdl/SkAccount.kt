@@ -98,8 +98,14 @@ class SkAccount(private val ctx: Context) {
      *  online now. Cheap, no password; safe to call periodically from the presence service. */
     fun heartbeat() {
         val h = handle(); if (h.isEmpty()) return
-        post(h, JSONObject().put("op", "seen"))
+        // also report the app version so the owner's admin panel can show it next to each SK ID
+        post(h, JSONObject().put("op", "seen").put("ver", appVer()))
     }
+
+    /** This phone's installed SK Call version (e.g. "1.0.44"); blank if it can't be read. */
+    private fun appVer(): String = try {
+        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""
+    } catch (e: Exception) { "" }
 
     // ---------- admin (app owner only) ----------
     fun adminList(key: String): JSONArray? {
