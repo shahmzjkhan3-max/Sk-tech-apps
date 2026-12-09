@@ -1562,9 +1562,11 @@ class CallActivity : Activity(), CallUi {
                         if (photo) BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { addChatImage(it) }
                     }
                 } else {
-                    // from a contact's chat thread → send via the E2E mailbox (works even if they're offline)
+                    // from a contact's chat thread → send via the E2E mailbox (works even if they're offline).
+                    // Must hop to the main thread: sendFileOffline() opens a progress dialog, and a dialog
+                    // can only be shown from the UI thread (we are on the net executor here).
                     val c = threadContact
-                    if (c != null) sendFileOffline(c, name, photo, bytes)
+                    if (c != null) main.post { sendFileOffline(c, name, photo, bytes) }
                     else main.post { toast("Pehle contact ka chat kholein") }
                 }
             } catch (e: Exception) { main.post { toast("File bhej nahi saka") } }
@@ -1702,6 +1704,8 @@ class CallActivity : Activity(), CallUi {
     private fun dlg() = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
     private var busyWatchdog: Runnable? = null
     private fun showBusy(msg: String, timeoutMs: Long = 22_000) {
+        // A dialog can only be shown from the UI thread; hop there if a background caller slips through.
+        if (Looper.myLooper() != Looper.getMainLooper()) { main.post { showBusy(msg, timeoutMs) }; return }
         hideBusy()
         // Cancelable so a hung network never traps the user; a watchdog also auto-closes it after the
         // timeout and tells them to try again — this is what stops "Login ho raha hai…" sticking on
