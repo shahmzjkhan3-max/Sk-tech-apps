@@ -864,8 +864,29 @@ class CallActivity : Activity(), CallUi {
     }
 
     /** WhatsApp-style per-contact conversation: this contact's voice messages, with call/record actions. */
+    /** WhatsApp-style tick for one of MY outgoing messages: ✓ sent, ✓✓ delivered, blue ✓✓ read.
+     *  Returns null for incoming messages, calls, or messages with no shared id (older/voice). */
+    private fun tickView(n: JSONObject): TextView? {
+        if (n.optString("dir") != "out" || n.optString("kind") == "call" || n.optString("mid").isBlank()) return null
+        val stat = n.optInt("stat", 0)
+        return TextView(this).apply {
+            text = if (stat >= 1) "✓✓" else "✓"
+            textSize = 11f
+            setTextColor(Color.parseColor(if (stat >= 2) "#53BDEB" else "#8696A0"))  // blue = read, grey otherwise
+            setPadding(dp(4), 0, dp(4), 0); gravity = Gravity.BOTTOM
+        }
+    }
+
+    /** The chat is open, so every message that arrived from this contact has now been seen: send them a
+     *  "read" receipt (blue ✓✓ on their side) for each one we haven't acked yet. */
+    private fun markThreadRead(c: Contact) {
+        val mids = vm.incomingNeedingReadReceipt(c.handle)
+        for (mid in mids) { sendReceipt(c.handle, mid, 2); vm.markReadSent(mid) }
+    }
+
     private fun contactThread(c: Contact, refresh: Boolean = true) {
         inThread = true; threadContact = c
+        markThreadRead(c)
         val name = c.name.ifBlank { c.handle }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")) }
         // top bar: back + name + voice/video call
@@ -909,6 +930,7 @@ class CallActivity : Activity(), CallUi {
                         orientation = LinearLayout.HORIZONTAL; gravity = if (out) Gravity.END else Gravity.START
                         layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) }
                         addView(img)
+                        tickView(n)?.let { addView(it) }
                     })
                     continue
                 }
@@ -946,6 +968,7 @@ class CallActivity : Activity(), CallUi {
                 orientation = LinearLayout.HORIZONTAL; gravity = if (out) Gravity.END else Gravity.START
                 layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) }
                 addView(bubble, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                tickView(n)?.let { addView(it) }
             })
         }
         col.addView(ScrollView(this).apply { addView(thread) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
@@ -1097,21 +1120,48 @@ class CallActivity : Activity(), CallUi {
     }
 
     /** Send a typed message to one contact (E2E, offline-safe via the same mailbox as voice notes). */
+    /** An 8-char message id shared with the recipient so they can send delivery/read receipts back. */
+    private fun newMid(): String {
+        val cs = "0123456789abcdef"; val sb = StringBuilder(8)
+        repeat(8) { sb.append(cs[(Math.random() * 16).toInt().coerceIn(0, 15)]) }
+        return sb.toString()
+    }
+
+    /** Fire-and-forget a delivery/read receipt back to `handle` for message `mid`.
+     *  status: 1 = delivered (they received it), 2 = read (they opened the chat). Sealed E2E like any
+     *  message and dropped in their mailbox; costs them nothing and never shows as a chat bubble. */
+    private fun sendReceipt(handle: String, mid: String, status: Int) {
+        if (mid.isBlank()) return
+        net.execute {
+            try {
+                val pub = acct.lookup(handle)?.pub ?: return@execute
+                if (pub.length != 130) return@execute
+                // envelope: "SKM1" + type(3=receipt) + status(1B) + mid(8 ASCII)
+                val body = "SKM1".toByteArray(Charsets.US_ASCII) + byteArrayOf(3, status.toByte()) + mid.toByteArray(Charsets.US_ASCII)
+                val sealed = client.sealTo(pub, body) ?: return@execute
+                val b64 = android.util.Base64.encodeToString(sealed, android.util.Base64.NO_WRAP)
+                acct.deposit(handle, b64)
+            } catch (e: Exception) {}
+        }
+    }
+
     private fun sendText(c: Contact, text: String) {
         val t = text.trim()
         if (t.isEmpty()) return
         net.execute {
             val pub = acct.lookup(c.handle)?.pub?.ifBlank { c.pub } ?: c.pub
             if (pub.length != 130) { main.post { toast("${c.name.ifBlank { c.handle }} abhi tak online nahi hua (uski key nahi mili) — thodi der baad try karein") }; return@execute }
-            // envelope: "SKM1" + type(1=text) + UTF-8 text
-            val body = "SKM1".toByteArray(Charsets.US_ASCII) + byteArrayOf(1) + t.toByteArray(Charsets.UTF_8)
+            // envelope: "SKM1" + type(1=text) + mid(8 ASCII) + UTF-8 text  (mid lets the receiver
+            // send back delivery/read receipts for our ticks)
+            val mid = newMid()
+            val body = "SKM1".toByteArray(Charsets.US_ASCII) + byteArrayOf(1) + mid.toByteArray(Charsets.US_ASCII) + t.toByteArray(Charsets.UTF_8)
             val sealed = client.sealTo(pub, body)
             if (sealed == null) { main.post { toast("Bhej nahi saka") }; return@execute }
             val b64 = android.util.Base64.encodeToString(sealed, android.util.Base64.NO_WRAP)
             if (b64.length > 200000) { main.post { toast("Message bohot bara") }; return@execute }
             val r = acct.deposit(c.handle, b64)
             main.post {
-                if (r.ok) { vm.saveOutgoingText(c.handle, t); contactThread(c, refresh = false) }
+                if (r.ok) { vm.saveOutgoingText(c.handle, t, mid); contactThread(c, refresh = false) }
                 else toast(if (r.reason == "inactive") "Yeh account block hai" else "Bhej nahi saka")
             }
         }
@@ -1151,9 +1201,10 @@ class CallActivity : Activity(), CallUi {
             }
             val pub = acct.lookup(c.handle)?.pub?.ifBlank { c.pub } ?: c.pub
             if (pub.length != 130) { main.post { hideBusy(); toast("${c.name.ifBlank { c.handle }} abhi tak online nahi hua (uski key nahi mili)") }; return@execute }
-            // envelope: "SKM1" + type(2=file) + nameLen(2B) + name(UTF-8) + photo(1B) + file bytes
+            // envelope: "SKM1" + type(2=file) + mid(8 ASCII) + nameLen(2B) + name(UTF-8) + photo(1B) + file bytes
+            val mid = newMid()
             val nb = name.toByteArray(Charsets.UTF_8)
-            val header = "SKM1".toByteArray(Charsets.US_ASCII) + byteArrayOf(2) +
+            val header = "SKM1".toByteArray(Charsets.US_ASCII) + byteArrayOf(2) + mid.toByteArray(Charsets.US_ASCII) +
                 byteArrayOf(((nb.size shr 8) and 0xFF).toByte(), (nb.size and 0xFF).toByte()) + nb +
                 byteArrayOf(if (photo) 1 else 0)
             val body = header + data
@@ -1164,7 +1215,7 @@ class CallActivity : Activity(), CallUi {
             val r = acct.deposit(c.handle, b64)
             main.post {
                 hideBusy()
-                if (r.ok) { try { vm.saveOutgoingFile(c.handle, name, photo, data) } catch (e: Exception) {}; contactThread(c, refresh = false) }
+                if (r.ok) { try { vm.saveOutgoingFile(c.handle, name, photo, data, mid) } catch (e: Exception) {}; contactThread(c, refresh = false) }
                 else toast(if (r.reason == "inactive") "Yeh account block hai" else "Bhej nahi saka")
             }
         }
@@ -1209,22 +1260,36 @@ class CallActivity : Activity(), CallUi {
                         // typed/file messages carry a "SKM1"+type envelope; raw audio (no envelope) = voice note
                         val env = plain.size >= 5 && plain[0]==0x53.toByte() && plain[1]==0x4B.toByte() && plain[2]==0x4D.toByte() && plain[3]==0x31.toByte()
                         when {
-                            env && plain[4]==1.toByte() ->
-                                vm.saveIncomingText(from, String(plain, 5, plain.size - 5, Charsets.UTF_8))
-                            env && plain[4]==2.toByte() && plain.size >= 8 -> {
-                                // type 2 = file: nameLen(2B) + name + photo(1B) + bytes
-                                val nlen = ((plain[5].toInt() and 0xFF) shl 8) or (plain[6].toInt() and 0xFF)
-                                if (7 + nlen + 1 <= plain.size) {
-                                    val name = String(plain, 7, nlen, Charsets.UTF_8)
-                                    val photo = plain[7 + nlen].toInt() != 0
-                                    val fb = plain.copyOfRange(7 + nlen + 1, plain.size)
-                                    vm.saveIncomingFile(from, name, photo, fb)
-                                    try { saveDownload(name, fb) } catch (e: Exception) {}   // also drop a copy in SK Downloader
-                                }
+                            env && plain[4]==1.toByte() && plain.size >= 13 -> {
+                                // type 1 = text: mid(8 ASCII) + UTF-8 text
+                                val mid = String(plain, 5, 8, Charsets.US_ASCII)
+                                vm.saveIncomingText(from, String(plain, 13, plain.size - 13, Charsets.UTF_8), mid)
+                                sendReceipt(from, mid, 1)   // tell the sender it was delivered (✓✓)
+                                got++
                             }
-                            else -> vm.saveIncoming(from, plain)
+                            env && plain[4]==2.toByte() && plain.size >= 16 -> {
+                                // type 2 = file: mid(8 ASCII) + nameLen(2B) + name + photo(1B) + bytes
+                                val mid = String(plain, 5, 8, Charsets.US_ASCII)
+                                val nlen = ((plain[13].toInt() and 0xFF) shl 8) or (plain[14].toInt() and 0xFF)
+                                if (15 + nlen + 1 <= plain.size) {
+                                    val name = String(plain, 15, nlen, Charsets.UTF_8)
+                                    val photo = plain[15 + nlen].toInt() != 0
+                                    val fb = plain.copyOfRange(15 + nlen + 1, plain.size)
+                                    vm.saveIncomingFile(from, name, photo, fb, mid)
+                                    try { saveDownload(name, fb) } catch (e: Exception) {}   // also drop a copy in SK Downloader
+                                    sendReceipt(from, mid, 1)   // delivered (✓✓)
+                                }
+                                got++
+                            }
+                            env && plain[4]==3.toByte() && plain.size >= 14 -> {
+                                // type 3 = receipt: status(1B) + mid(8 ASCII). Updates OUR ticks; not a chat bubble.
+                                val status = plain[5].toInt()
+                                val mid = String(plain, 6, 8, Charsets.US_ASCII)
+                                vm.markStatus(mid, status)
+                                // (no got++ — a receipt is not a "nayi message")
+                            }
+                            else -> { vm.saveIncoming(from, plain); got++ }
                         }
-                        got++
                     }
                 } catch (e: Exception) {}
             }

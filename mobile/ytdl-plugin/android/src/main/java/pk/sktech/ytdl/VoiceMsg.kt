@@ -94,18 +94,20 @@ class VoiceMsg(private val ctx: Context) {
     }
 
     // ---------------------------------------------------------------- text messages (WhatsApp-style)
-    /** Save an incoming typed message from a contact. */
-    fun saveIncomingText(from: String, text: String): String {
+    /** Save an incoming typed message from a contact. `mid` is the shared message id that lets us send
+     *  a delivery/read receipt back to the sender for their ticks. */
+    fun saveIncomingText(from: String, text: String, mid: String = ""): String {
         val id = "tin_" + System.currentTimeMillis() + "_" + (Math.random() * 1e6).toInt()
         val arr = list()
-        arr.put(JSONObject().put("id", id).put("from", from).put("kind", "text").put("text", text).put("ts", System.currentTimeMillis()).put("played", false))
+        arr.put(JSONObject().put("id", id).put("from", from).put("kind", "text").put("text", text).put("ts", System.currentTimeMillis()).put("played", false).put("mid", mid))
         save(arr); return id
     }
-    /** Save a copy of a typed message I sent (shows on the right in the thread). */
-    fun saveOutgoingText(to: String, text: String): String {
+    /** Save a copy of a typed message I sent (shows on the right in the thread). `stat`: 0=sent ✓,
+     *  1=delivered ✓✓, 2=read (blue ✓✓) — updated later by markStatus() when receipts arrive. */
+    fun saveOutgoingText(to: String, text: String, mid: String = ""): String {
         val id = "tout_" + System.currentTimeMillis() + "_" + (Math.random() * 1e6).toInt()
         val arr = list()
-        arr.put(JSONObject().put("id", id).put("from", to).put("to", to).put("dir", "out").put("kind", "text").put("text", text).put("ts", System.currentTimeMillis()).put("played", true))
+        arr.put(JSONObject().put("id", id).put("from", to).put("to", to).put("dir", "out").put("kind", "text").put("text", text).put("ts", System.currentTimeMillis()).put("played", true).put("mid", mid).put("stat", 0))
         save(arr); return id
     }
 
@@ -113,22 +115,53 @@ class VoiceMsg(private val ctx: Context) {
     /** Local file that holds an attachment's bytes (so the thread can re-open / re-show it later). */
     fun attFile(id: String): File = File(dir, "$id.att")
     /** Save an incoming file/photo from a contact. */
-    fun saveIncomingFile(from: String, name: String, photo: Boolean, bytes: ByteArray): String {
+    fun saveIncomingFile(from: String, name: String, photo: Boolean, bytes: ByteArray, mid: String = ""): String {
         val id = "fin_" + System.currentTimeMillis() + "_" + (Math.random() * 1e6).toInt()
         try { attFile(id).writeBytes(bytes) } catch (e: Exception) {}
         val arr = list()
         arr.put(JSONObject().put("id", id).put("from", from).put("kind", "file").put("fname", name)
-            .put("photo", photo).put("ts", System.currentTimeMillis()).put("played", false))
+            .put("photo", photo).put("ts", System.currentTimeMillis()).put("played", false).put("mid", mid))
         save(arr); return id
     }
     /** Save a copy of a file/photo I sent (shows on the right in the thread). */
-    fun saveOutgoingFile(to: String, name: String, photo: Boolean, bytes: ByteArray): String {
+    fun saveOutgoingFile(to: String, name: String, photo: Boolean, bytes: ByteArray, mid: String = ""): String {
         val id = "fout_" + System.currentTimeMillis() + "_" + (Math.random() * 1e6).toInt()
         try { attFile(id).writeBytes(bytes) } catch (e: Exception) {}
         val arr = list()
         arr.put(JSONObject().put("id", id).put("from", to).put("to", to).put("dir", "out").put("kind", "file")
-            .put("fname", name).put("photo", photo).put("ts", System.currentTimeMillis()).put("played", true))
+            .put("fname", name).put("photo", photo).put("ts", System.currentTimeMillis()).put("played", true).put("mid", mid).put("stat", 0))
         save(arr); return id
+    }
+
+    // ---------------------------------------------------------------- delivery / read ticks
+    /** Update an outgoing message's tick state by its shared message id. Status only ever moves forward
+     *  (sent → delivered → read), so a late/duplicate receipt can never pull a blue tick back to grey. */
+    fun markStatus(mid: String, status: Int) {
+        if (mid.isBlank()) return
+        val a = list(); var changed = false
+        for (i in 0 until a.length()) {
+            val o = a.getJSONObject(i)
+            if (o.optString("dir") == "out" && o.optString("mid") == mid && o.optInt("stat", 0) < status) { o.put("stat", status); changed = true }
+        }
+        if (changed) save(a)
+    }
+
+    /** Incoming messages from this contact that still need a "read" receipt sent to them. Returns their
+     *  shared message ids; call markReadSent() for each once the receipt is deposited. */
+    fun incomingNeedingReadReceipt(handle: String): List<String> {
+        val a = list(); val out = ArrayList<String>()
+        for (i in 0 until a.length()) {
+            val o = a.getJSONObject(i)
+            val mid = o.optString("mid")
+            if (o.optString("from") == handle && o.optString("dir") != "out" && mid.isNotBlank() && !o.optBoolean("readSent")) out.add(mid)
+        }
+        return out
+    }
+    fun markReadSent(mid: String) {
+        if (mid.isBlank()) return
+        val a = list(); var changed = false
+        for (i in 0 until a.length()) { val o = a.getJSONObject(i); if (o.optString("mid") == mid && o.optString("dir") != "out") { o.put("readSent", true); changed = true } }
+        if (changed) save(a)
     }
 
     // ---------------------------------------------------------------- call log (WhatsApp-style)
