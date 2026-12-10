@@ -1570,7 +1570,9 @@ class CallActivity : Activity(), CallUi {
         val muteBtn = smallCtl(if (muted) "🔇" else "🎤"); muteBtn.setOnClickListener { muted = !muted; mgr.setMicMuted(muted); muteBtn.text = if (muted) "🔇" else "🎤" }
         // 3-way audio-output selector (WhatsApp-style): Loudspeaker / Earpiece / Bluetooth. Default follows
         // the call type (video → loudspeaker, voice → earpiece) and any connected headset, same as startMedia.
-        var route = if (mgr.videoOn) 1 else 0   // 0 = earpiece, 1 = loudspeaker, 2 = bluetooth
+        // A connected Bluetooth earbud wins (auto-detect) — WhatsApp-style; else video → loudspeaker,
+        // voice → earpiece. startMedia() already routed the audio; this just makes the icon match.
+        var route = if (mgr.hasBluetooth(this)) 2 else if (mgr.videoOn) 1 else 0   // 0 = earpiece, 1 = loudspeaker, 2 = bluetooth
         fun routeIcon(r: Int) = when (r) { 1 -> "🔊"; 2 -> "🎧"; else -> "📞" }
         val spkBtn = smallCtl(routeIcon(route))
         spkBtn.setOnClickListener {
@@ -1586,7 +1588,7 @@ class CallActivity : Activity(), CallUi {
         val vidBtn = smallCtl(if (mgr.videoOn) "🎥" else "📷"); videoBtn = vidBtn
         vidBtn.setOnClickListener {
             if (mgr.videoOn) { mgr.stopVideo(); localVideo?.visibility = View.GONE; vidBtn.text = "📷" }
-            else if (ensureCamPermission()) { mgr.startVideo(this, front = true); vidBtn.text = "🎥"; route = 1; spkBtn.text = routeIcon(1) }
+            else if (ensureCamPermission()) { mgr.startVideo(this, front = true); vidBtn.text = "🎥"; route = if (mgr.hasBluetooth(this)) 2 else 1; spkBtn.text = routeIcon(route) }
         }
         var ncOn = mgr.noiseCancelOn
         val ncBtn = smallCtl(if (ncOn) "🎚️" else "🔉"); ncBtn.setOnClickListener { ncOn = !ncOn; mgr.setNoiseCancel(ncOn); ncBtn.text = if (ncOn) "🎚️" else "🔉"; toast(if (ncOn) "Noise cancel ON" else "Noise cancel OFF") }

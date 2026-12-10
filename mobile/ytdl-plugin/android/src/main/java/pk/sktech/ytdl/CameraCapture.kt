@@ -149,7 +149,7 @@ class CameraCapture(
         if (!m.isIdentity) bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
         val out = ByteArrayOutputStream()
         // final (wire) quality is the network-adaptive one; ceiling raised a touch for a clearer image
-        bmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(20, 88), out)
+        bmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(20, 92), out)
         return out.toByteArray()
     }
 
