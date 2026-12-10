@@ -499,17 +499,17 @@ class CallSession(
         const val RATE = 16000
         // Outgoing mic boost (tanh soft-limiter gain). ~3× lifts a faint handsfree/loudspeaker voice to
         // full level for the far party while peaks stay clean. Raise a touch if still faint, lower if harsh.
-        const val MIC_TX_GAIN = 3.0f
+        const val MIC_TX_GAIN = 2.0f    // was 3.0 — that pinned the voice at 0 dBFS (clipping → harsh/"phati")
         // Loudspeaker playback boost (tanh soft-limiter). The stream + track are already at MAX hardware
         // volume, so extra loudness can only come from a hotter signal — this raises the RMS so the
         // loudspeaker is clearly loud (user can still trim with the volume rocker). Clean, no hard clip.
-        const val SPK_GAIN = 9.0f
+        const val SPK_GAIN = 6.5f    // loudspeaker: loud but less tanh-saturation (was 9.0 → harsh with the hot TX)
         // Earpiece / Bluetooth playback boost (tanh soft-limiter). The raw decoded voice was near-inaudible
         // on the earpiece and on a Bluetooth earbud (only the loudspeaker got a boost), so each route now
         // gets a clear boost of its own. Earpiece is close to the ear so it needs less than the loudspeaker;
         // a Bluetooth earbud is usually a touch quieter so it gets a little more.
-        const val EAR_GAIN = 3.0f
-        const val BT_GAIN = 3.5f
+        const val EAR_GAIN = 2.5f
+        const val BT_GAIN = 2.8f
         // Noise-gate floor: during silence the mic is faded to this (not zero), so the line stays natural
         // (a touch of room tone) instead of dead, but the steady background "shor" all but disappears.
         const val GATE_DUCK = 0.12f

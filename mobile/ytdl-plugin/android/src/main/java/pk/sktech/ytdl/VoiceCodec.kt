@@ -1,16 +1,22 @@
 package pk.sktech.ytdl
 
 /**
- * Tiny, dependency-free voice codec so SK Call works on weak networks.
+ * Tiny, dependency-free voice codec for SK Call.
  *
- * The microphone gives 16 kHz 16-bit PCM (~256 kbps) — far too much for a poor mobile link, so calls
- * lag and stutter. We drop to 8 kHz (telephone band; speech stays clear) and pack it with IMA ADPCM
- * (4 bits/sample) → ~32 kbps, about 8× less data, which a bad network can actually carry.
+ * The microphone gives 16 kHz 16-bit PCM (~256 kbps). We keep the FULL 16 kHz band (wideband / "HD
+ * voice") and pack it with IMA ADPCM at 4 bits/sample → ~64 kbps, about 4× less data. Earlier the codec
+ * dropped to 8 kHz (telephone band) to save bandwidth, but that cut everything above ~3.8 kHz — the
+ * crisp consonants (s / sh / f / t) that make speech sound CLEAR — so voices came through muffled.
+ * Over SK Call's reliable, ordered WebSocket, 64 kbps carries easily, so we keep the full band and the
+ * voice stays soft and clear instead of telephone-ish.
  *
- * The codec is STATEFUL (the ADPCM predictor carries across frames). SK Call's audio runs over a
- * reliable, ordered WebSocket (no dropped or reordered packets), so encoder and decoder stay perfectly
- * in step — and there are no per-frame resets, which is what used to cause the crackling ("kharkharahat").
- * One encoder + one decoder instance per call direction. Audio stays end-to-end encrypted on the wire.
+ * The codec is STATEFUL (the ADPCM predictor carries across frames). The WebSocket never drops or
+ * reorders, so encoder and decoder stay perfectly in step — no per-frame resets, which is what used to
+ * cause crackling ("kharkharahat"). One encoder + one decoder instance per call direction. Audio stays
+ * end-to-end encrypted on the wire.
+ *
+ * NOTE: encoder and decoder must match. Both phones run the same app build, so both use the wideband
+ * path; a phone on the old 8 kHz build cannot interop with this one.
  */
 private val ADPCM_INDEX = intArrayOf(-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8)
 private val ADPCM_STEP = intArrayOf(
@@ -25,21 +31,19 @@ class VoiceEncoder {
     private var predictor = 0
     private var index = 0
 
-    /** 16 kHz PCM bytes (little-endian, `len` valid bytes) → compressed 8 kHz ADPCM bytes. */
+    /** 16 kHz PCM bytes (little-endian, `len` valid bytes) → compressed 16 kHz ADPCM bytes (full band). */
     fun encode(pcm16: ByteArray, len: Int): ByteArray {
-        var half = (len / 2) / 2
-        half = half and 1.inv()            // keep it even so bytes pack exactly (no stray half-nibble)
-        if (half < 2) return ByteArray(0)
-        val out = ByteArray(half / 2)
+        var count = len / 2                 // number of 16-bit samples
+        count = count and 1.inv()           // keep it even so two codes pack into each byte
+        if (count < 2) return ByteArray(0)
+        val out = ByteArray(count / 2)
         var oi = 0
         var hi = false
         var cache = 0
-        for (i in 0 until half) {
-            // downsample 16 kHz → 8 kHz: average each sample pair (cheap anti-alias)
-            val a = (pcm16[i * 4].toInt() and 0xff) or (pcm16[i * 4 + 1].toInt() shl 8)
-            val b = (pcm16[i * 4 + 2].toInt() and 0xff) or (pcm16[i * 4 + 3].toInt() shl 8)
-            val sample = (a + b) / 2
-            var step = ADPCM_STEP[index]
+        for (i in 0 until count) {
+            // full-band: encode EVERY sample (no 8 kHz downsample), so crisp consonants survive
+            val sample = (pcm16[i * 2].toInt() and 0xff) or (pcm16[i * 2 + 1].toInt() shl 8)
+            val step = ADPCM_STEP[index]
             var diff = sample - predictor
             var sign = 0
             if (diff < 0) { sign = 8; diff = -diff }
@@ -65,9 +69,9 @@ class VoiceDecoder {
 
     fun decode(data: ByteArray): ByteArray {
         if (data.isEmpty()) return ByteArray(0)
-        val samples = data.size * 2                    // two 4-bit codes per byte
-        val pcm8 = ShortArray(samples)
-        var si = 0
+        val samples = data.size * 2                    // two 4-bit codes per byte → two 16 kHz samples
+        val out = ByteArray(samples * 2)               // 16-bit little-endian PCM
+        var oi = 0
         for (b in data) {
             val byte = b.toInt() and 0xff
             var nib = 0
@@ -80,19 +84,11 @@ class VoiceDecoder {
                 if (code and 1 != 0) vp += step shr 2
                 predictor = (if (code and 8 != 0) predictor - vp else predictor + vp).coerceIn(-32768, 32767)
                 index = (index + ADPCM_INDEX[code]).coerceIn(0, 88)
-                pcm8[si++] = predictor.toShort()
+                // full-band: each code is one 16 kHz sample (no 8→16 kHz upsampling needed)
+                out[oi++] = (predictor and 0xff).toByte()
+                out[oi++] = ((predictor shr 8) and 0xff).toByte()
                 nib++
             }
-        }
-        // upsample 8 kHz → 16 kHz with linear interpolation (smooth, no metallic edge)
-        val out = ByteArray(pcm8.size * 2 * 2)
-        var oi = 0
-        for (i in pcm8.indices) {
-            val a = pcm8[i].toInt()
-            val b = if (i + 1 < pcm8.size) pcm8[i + 1].toInt() else a
-            val mid = (a + b) / 2
-            out[oi++] = (a and 0xff).toByte(); out[oi++] = ((a shr 8) and 0xff).toByte()
-            out[oi++] = (mid and 0xff).toByte(); out[oi++] = ((mid shr 8) and 0xff).toByte()
         }
         return out
     }
