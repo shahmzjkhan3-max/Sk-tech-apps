@@ -432,9 +432,13 @@ class CallSession(
 
     companion object {
         const val RATE = 16000
-        // Outgoing mic boost (tanh soft-limiter gain). ~2.5× lifts a faint handsfree/loudspeaker voice to
+        // Outgoing mic boost (tanh soft-limiter gain). ~3× lifts a faint handsfree/loudspeaker voice to
         // full level for the far party while peaks stay clean. Raise a touch if still faint, lower if harsh.
-        const val MIC_TX_GAIN = 2.5f
+        const val MIC_TX_GAIN = 3.0f
+        // Loudspeaker playback boost (tanh soft-limiter). The stream + track are already at MAX hardware
+        // volume, so extra loudness can only come from a hotter signal — this raises the RMS so the
+        // loudspeaker is clearly loud (user can still trim with the volume rocker). Clean, no hard clip.
+        const val SPK_GAIN = 4.5f
         // Optional recording tap. The screen recorder sets this during a call so it can mix BOTH voices
         // straight from the CLEAN call PCM (16 kHz mono PCM16) instead of catching the far party's voice
         // off the loudspeaker. That acoustic loudspeaker→mic path is exactly what put echo / "barbarahat"
@@ -445,7 +449,9 @@ class CallSession(
         // Hard ceiling on how much un-played audio may queue up (~40 ms per frame). Keeping this small
         // is what keeps the DELAY low: if frames ever arrive in a burst (after a network stall) we drop
         // the oldest so the talk stays close to real time instead of running a second behind.
-        const val MAX_PLAY_FRAMES = 8       // ~320 ms max backlog (was 32 → ~1.3 s of lag)
+        const val MAX_PLAY_FRAMES = 6       // ~240 ms hard cap on backlog (lower = less delay)
+        const val CATCHUP_FRAMES = 3        // if more than this is queued (a burst after a blip), skip the
+                                            // oldest to snap back to real time — kills the growing "delay"
         const val VIDEO_WINDOW = 4          // frames allowed in flight before we wait for the far phone's ack (more = smoother motion, less "ruk ruk"/lag on a decent link)
         const val Q_MIN = 25                // worst JPEG quality on a very slow link (still readable)
         const val Q_START = 55              // start a bit higher so early frames already look clear; adapts to the link
@@ -747,7 +753,7 @@ class CallSession(
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                     .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                    .setBufferSizeInBytes(maxOf(min, 640 * 2 * 3)).setTransferMode(AudioTrack.MODE_STREAM).build()
+                    .setBufferSizeInBytes(maxOf(min, 640 * 2 * 2)).setTransferMode(AudioTrack.MODE_STREAM).build()
                 try { track.setVolume(AudioTrack.getMaxVolume()) } catch (e: Exception) {}   // play at full track volume
                 playTrack = track
                 // apply the current route to this fresh track (speaker on a video call, earpiece on voice)
@@ -763,6 +769,10 @@ class CallSession(
                         if (playQ.size < PREBUFFER) { Thread.sleep(8); continue }
                         filling = false      // cushion built: start draining
                     }
+                    // Catch-up: if frames have piled up (a burst arrived after a network blip), drop the
+                    // oldest and keep only the newest couple — otherwise that backlog becomes permanent
+                    // one-way DELAY (you hear everything a second late). This keeps the talk near real time.
+                    while (playQ.size > CATCHUP_FRAMES) playQ.poll()
                     val p = playQ.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS)
                     if (p == null) { filling = true; continue }   // ran dry → rebuild the cushion before resuming
                     // feed the screen recorder the CLEAN far-party PCM (before the loudspeaker boost
@@ -771,7 +781,7 @@ class CallSession(
                     // Loud: the main loudness is the voice-call stream raised to MAX in setSpeaker(); on top
                     // of that a 1.8x software gain makes the loudspeaker clearly loud. (The old 3x multiply
                     // clipped badly → "phati phati"; 1.8x stays clean while being plenty loud.)
-                    if (speakerLoud) amplifyTx(p, p.size, 1.8f)   // soft-limited: loud on the loudspeaker, no clipping
+                    if (speakerLoud) amplifyTx(p, p.size, SPK_GAIN)   // soft-limited: loud on the loudspeaker, no clipping
                     track.write(p, 0, p.size)
                 }
             } catch (e: Exception) {
