@@ -432,6 +432,9 @@ class CallSession(
 
     companion object {
         const val RATE = 16000
+        // Outgoing mic boost (tanh soft-limiter gain). ~2.5× lifts a faint handsfree/loudspeaker voice to
+        // full level for the far party while peaks stay clean. Raise a touch if still faint, lower if harsh.
+        const val MIC_TX_GAIN = 2.5f
         // Optional recording tap. The screen recorder sets this during a call so it can mix BOTH voices
         // straight from the CLEAN call PCM (16 kHz mono PCM16) instead of catching the far party's voice
         // off the loudspeaker. That acoustic loudspeaker→mic path is exactly what put echo / "barbarahat"
@@ -683,6 +686,11 @@ class CallSession(
                 while (alive && recordThread === Thread.currentThread()) {
                     val n = mic.read(buf, 0, buf.size)
                     if (n > 0 && !micMuted) {
+                        // Lift the outgoing voice toward full level (tanh soft-limiter: loud but clean) so the
+                        // FAR party hears you at full volume even when you speak from a distance on loudspeaker
+                        // / handsfree. The device's own AGC is often too weak, which is why you sounded faint
+                        // ("earpiece jaisi") to them. Peaks compress smoothly, so no "phati phati" distortion.
+                        amplifyTx(buf, n, MIC_TX_GAIN)
                         // feed the screen recorder our clean mic PCM (a copy — buf is reused next read)
                         val tap = recTap; if (tap != null) try { tap(buf.copyOf(n), true) } catch (e: Exception) {}
                         // compress (~8× smaller) so a weak network can carry the voice without lag/stutter
@@ -697,14 +705,32 @@ class CallSession(
     }
 
     /** Multiply PCM16 little-endian samples in place by [gain], clipping to the 16-bit range. */
-    private fun amplify(buf: ByteArray, gain: Float) {
+    private fun amplify(buf: ByteArray, gain: Float) = amplify(buf, buf.size, gain)
+    private fun amplify(buf: ByteArray, len: Int, gain: Float) {
         var i = 0
-        while (i + 1 < buf.size) {
+        while (i + 1 < len) {
             var s = (buf[i].toInt() and 0xFF) or (buf[i + 1].toInt() shl 8)   // signed 16-bit
             s = (s * gain).toInt()
             if (s > 32767) s = 32767 else if (s < -32768) s = -32768
             buf[i] = (s and 0xFF).toByte()
             buf[i + 1] = ((s shr 8) and 0xFF).toByte()
+            i += 2
+        }
+    }
+
+    /** Louder-but-CLEAN gain for the outgoing mic: a tanh soft-limiter. Quiet speech (e.g. when you talk
+     *  from a distance on loudspeaker/handsfree) is lifted close to full level so the FAR party hears you
+     *  loud, while loud peaks compress smoothly instead of hard-clipping into "phati phati" distortion.
+     *  This is what makes your voice reach the other side at full volume (they can then use their volume
+     *  rocker to go up or down). */
+    private fun amplifyTx(buf: ByteArray, len: Int, gain: Float) {
+        val lim = 32767.0
+        var i = 0
+        while (i + 1 < len) {
+            val s = (((buf[i].toInt() and 0xFF) or (buf[i + 1].toInt() shl 8)).toShort()).toInt()
+            val o = (lim * Math.tanh(s * gain / lim)).toInt()
+            buf[i] = (o and 0xFF).toByte()
+            buf[i + 1] = ((o shr 8) and 0xFF).toByte()
             i += 2
         }
     }
@@ -745,7 +771,7 @@ class CallSession(
                     // Loud: the main loudness is the voice-call stream raised to MAX in setSpeaker(); on top
                     // of that a 1.8x software gain makes the loudspeaker clearly loud. (The old 3x multiply
                     // clipped badly → "phati phati"; 1.8x stays clean while being plenty loud.)
-                    if (speakerLoud) amplify(p, 1.8f)
+                    if (speakerLoud) amplifyTx(p, p.size, 1.8f)   // soft-limited: loud on the loudspeaker, no clipping
                     track.write(p, 0, p.size)
                 }
             } catch (e: Exception) {
