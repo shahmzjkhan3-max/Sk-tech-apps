@@ -270,6 +270,39 @@ class CallManager private constructor() {
         try { if (Build.VERSION.SDK_INT >= 23) session?.pinTrackRoute(ctx, on) } catch (e: Exception) {}
     }
 
+    /** Explicit audio-output choice from the call screen. 0 = earpiece, 1 = loudspeaker, 2 = bluetooth. */
+    fun setRoute(ctx: Context, route: Int) {
+        when (route) {
+            1 -> setSpeaker(ctx, true)        // loudspeaker
+            2 -> setSpeaker(ctx, false)       // bluetooth/headset (setSpeaker(false) already prefers it)
+            else -> forceEarpiece(ctx)        // earpiece (ear se) — ignore BT even if connected
+        }
+    }
+
+    /** Force the phone's earpiece (hold-to-ear), regardless of a connected Bluetooth/wired headset. */
+    fun forceEarpiece(ctx: Context) {
+        session?.let { it.speakerLoud = false }
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (e: Exception) {}
+        try {
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
+            am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, maxOf(1, (max * 0.9).toInt()), 0)
+        } catch (e: Exception) {}
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                val ear = am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                if (ear != null) am.setCommunicationDevice(ear) else { am.clearCommunicationDevice(); @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = false } }
+            } else { stopSco(am); @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = false } }
+        } catch (e: Exception) {}
+        try { if (Build.VERSION.SDK_INT >= 23) session?.pinTrackRouteType(ctx, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) } catch (e: Exception) {}
+    }
+
+    /** Is a Bluetooth headset connected right now? (so the call screen can offer a Bluetooth option) */
+    fun hasBluetooth(ctx: Context): Boolean = try {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        hasBluetoothHeadset(am)
+    } catch (e: Exception) { false }
+
     /** Is any earbud / wired headset connected right now? (so call audio should go there, not the speaker) */
     fun hasHeadset(ctx: Context): Boolean = try {
         if (Build.VERSION.SDK_INT >= 23) {
@@ -803,6 +836,16 @@ class CallSession(
             else (out(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
                 ?: out(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET)
                 ?: out(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE))
+        try { tr.setPreferredDevice(dev) } catch (e: Exception) {}
+    }
+
+    /** Pin the live playback track to one exact output device type (e.g. the earpiece), for the explicit
+     *  audio-route selector. OEM-proof like pinTrackRoute. */
+    @android.annotation.TargetApi(23)
+    fun pinTrackRouteType(ctx: Context, type: Int) {
+        val tr = playTrack ?: return
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val dev = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == type }
         try { tr.setPreferredDevice(dev) } catch (e: Exception) {}
     }
 }

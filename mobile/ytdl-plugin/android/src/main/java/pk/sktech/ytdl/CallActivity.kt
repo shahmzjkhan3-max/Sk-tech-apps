@@ -1566,13 +1566,27 @@ class CallActivity : Activity(), CallUi {
         val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0) }
         fun clp() = LinearLayout.LayoutParams(dp(50), dp(50)).apply { marginStart = dp(5); marginEnd = dp(5) }
-        var muted = false; var speaker = mgr.videoOn
+        var muted = false
         val muteBtn = smallCtl(if (muted) "🔇" else "🎤"); muteBtn.setOnClickListener { muted = !muted; mgr.setMicMuted(muted); muteBtn.text = if (muted) "🔇" else "🎤" }
-        val spkBtn = smallCtl(if (speaker) "🔊" else "🔈"); spkBtn.setOnClickListener { speaker = !speaker; mgr.setSpeaker(this, speaker); spkBtn.text = if (speaker) "🔊" else "🔈" }
+        // 3-way audio-output selector (WhatsApp-style): Loudspeaker / Earpiece / Bluetooth. Default follows
+        // the call type (video → loudspeaker, voice → earpiece) and any connected headset, same as startMedia.
+        var route = if (mgr.videoOn) 1 else 0   // 0 = earpiece, 1 = loudspeaker, 2 = bluetooth
+        fun routeIcon(r: Int) = when (r) { 1 -> "🔊"; 2 -> "🎧"; else -> "📞" }
+        val spkBtn = smallCtl(routeIcon(route))
+        spkBtn.setOnClickListener {
+            val opts = ArrayList<Pair<String, Int>>()
+            opts.add("🔊  Loudspeaker (loud)" to 1)
+            opts.add("📞  Earpiece (kaan se)" to 0)
+            if (mgr.hasBluetooth(this)) opts.add("🎧  Bluetooth" to 2)
+            val labels = opts.map { it.first }.toTypedArray()
+            dlg().setTitle("Awaaz kahan sunni hai?").setItems(labels) { _, i ->
+                route = opts[i].second; mgr.setRoute(this, route); spkBtn.text = routeIcon(route)
+            }.setNegativeButton("Band karein", null).show()
+        }
         val vidBtn = smallCtl(if (mgr.videoOn) "🎥" else "📷"); videoBtn = vidBtn
         vidBtn.setOnClickListener {
             if (mgr.videoOn) { mgr.stopVideo(); localVideo?.visibility = View.GONE; vidBtn.text = "📷" }
-            else if (ensureCamPermission()) { mgr.startVideo(this, front = true); vidBtn.text = "🎥"; speaker = true; spkBtn.text = "🔊" }
+            else if (ensureCamPermission()) { mgr.startVideo(this, front = true); vidBtn.text = "🎥"; route = 1; spkBtn.text = routeIcon(1) }
         }
         var ncOn = mgr.noiseCancelOn
         val ncBtn = smallCtl(if (ncOn) "🎚️" else "🔉"); ncBtn.setOnClickListener { ncOn = !ncOn; mgr.setNoiseCancel(ncOn); ncBtn.text = if (ncOn) "🎚️" else "🔉"; toast(if (ncOn) "Noise cancel ON" else "Noise cancel OFF") }
