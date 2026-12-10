@@ -499,7 +499,7 @@ class CallSession(
         const val RATE = 16000
         // Outgoing mic boost (tanh soft-limiter gain). ~3× lifts a faint handsfree/loudspeaker voice to
         // full level for the far party while peaks stay clean. Raise a touch if still faint, lower if harsh.
-        const val MIC_TX_GAIN = 2.0f    // was 3.0 — that pinned the voice at 0 dBFS (clipping → harsh/"phati")
+        const val MIC_TX_GAIN = 2.6f    // reach the far party clearly & loud; tanh soft-limits peaks (no hard clip)
         // Loudspeaker playback boost (tanh soft-limiter). The stream + track are already at MAX hardware
         // volume, so extra loudness can only come from a hotter signal — this raises the RMS so the
         // loudspeaker is clearly loud (user can still trim with the volume rocker). Clean, no hard clip.
@@ -510,9 +510,6 @@ class CallSession(
         // a Bluetooth earbud is usually a touch quieter so it gets a little more.
         const val EAR_GAIN = 2.5f
         const val BT_GAIN = 2.8f
-        // Noise-gate floor: during silence the mic is faded to this (not zero), so the line stays natural
-        // (a touch of room tone) instead of dead, but the steady background "shor" all but disappears.
-        const val GATE_DUCK = 0.12f
         // Optional recording tap. The screen recorder sets this during a call so it can mix BOTH voices
         // straight from the CLEAN call PCM (16 kHz mono PCM16) instead of catching the far party's voice
         // off the loudspeaker. That acoustic loudspeaker→mic path is exactly what put echo / "barbarahat"
@@ -766,10 +763,10 @@ class CallSession(
                 while (alive && recordThread === Thread.currentThread()) {
                     val n = mic.read(buf, 0, buf.size)
                     if (n > 0 && !micMuted) {
-                        // Noise gate FIRST (before any boost): when you are not speaking, duck the mic so the
-                        // constant background hiss / "shor" is not sent (and not then amplified ×MIC_TX_GAIN).
-                        // This is what the far party was hearing as noise over/instead of your clear voice.
-                        noiseGate(buf, n)
+                        // NOTE: no custom noise gate here. A gate keyed off the AGC-boosted mic was also
+                        // ducking real (soft / distant) speech on some phones, so the far party heard almost
+                        // nothing. Like WhatsApp, we rely on the VOICE_COMMUNICATION source's hardware noise
+                        // suppression instead, and just apply a clean makeup boost below.
                         // Lift the outgoing voice toward full level (tanh soft-limiter: loud but clean) so the
                         // FAR party hears you at full volume even when you speak from a distance on loudspeaker
                         // / handsfree. The device's own AGC is often too weak, which is why you sounded faint
@@ -786,30 +783,6 @@ class CallSession(
             } finally { try { rec?.stop(); rec?.release() } catch (e: Exception) {} }
         }
         recordThread = t; t.isDaemon = true; t.start()
-    }
-
-    // ---- noise gate state (record thread only) ----
-    private var gateFloor = 0.0   // adaptive estimate of the background-noise level (mean |sample|)
-    private var gateGain = 1f     // current gate multiplier (1 = fully open, decays toward GATE_DUCK)
-
-    /** Soft noise gate on the outgoing mic. Opens instantly on speech (no clipped syllables) and fades
-     *  the signal down to GATE_DUCK during silence, so steady background "shor" is not transmitted — and
-     *  especially not amplified by MIC_TX_GAIN afterwards. Keeps a little bleed (not a hard cut) so the
-     *  far party hears natural room tone, not a dead/robotic line. Operates in place on PCM16-LE. */
-    private fun noiseGate(buf: ByteArray, len: Int) {
-        var i = 0; var sum = 0L; var cnt = 0
-        while (i + 1 < len) {
-            val s = (((buf[i].toInt() and 0xFF) or (buf[i + 1].toInt() shl 8)).toShort()).toInt()
-            sum += if (s < 0) -s else s; cnt++; i += 2
-        }
-        if (cnt == 0) return
-        val level = sum.toDouble() / cnt
-        // track the floor: follow quiet frames down fast, creep up only slowly (so speech never raises it)
-        gateFloor = if (gateFloor <= 0.0 || level < gateFloor) gateFloor * 0.9 + level * 0.1
-                    else gateFloor * 0.995 + level * 0.005
-        val openThresh = maxOf(gateFloor * 2.5, 110.0)   // speech must clearly exceed the noise floor
-        gateGain = if (level > openThresh) 1f else (gateGain * 0.82f).coerceAtLeast(GATE_DUCK)
-        if (gateGain < 0.999f) amplify(buf, len, gateGain)   // reuse the plain linear gain (no soft-limit)
     }
 
     /** Multiply PCM16 little-endian samples in place by [gain], clipping to the 16-bit range. */
