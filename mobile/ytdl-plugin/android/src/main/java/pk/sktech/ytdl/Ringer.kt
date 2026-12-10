@@ -22,6 +22,45 @@ object Ringer {
     private var ringtone: Ringtone? = null
     private var vibrator: Vibrator? = null
     private var tone: ToneGenerator? = null
+    private var audioMgr: AudioManager? = null
+    private var savedAlarmVol = -1
+
+    /**
+     * SK Find "Play sound": ring THIS phone LOUDLY even if it is on silent / vibrate / DND.
+     * Plays on the ALARM stream (which bypasses the ringer's silent mode), after raising the alarm
+     * volume to max for the duration — the user's volume is restored by stop(). Used to locate a phone.
+     */
+    @Synchronized fun findAlarm(ctx: Context) {
+        stop()
+        try {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            audioMgr = am
+            savedAlarmVol = am.getStreamVolume(AudioManager.STREAM_ALARM)
+            am.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0)
+        } catch (e: Exception) {}
+        try {
+            val uri = RingtoneManager.getActualDefaultRingtoneUri(ctx, RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getActualDefaultRingtoneUri(ctx, RingtoneManager.TYPE_RINGTONE)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            ringtone = RingtoneManager.getRingtone(ctx, uri)?.apply {
+                if (Build.VERSION.SDK_INT >= 21) audioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)                       // ALARM ignores silent/vibrate
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+                if (Build.VERSION.SDK_INT >= 28) try { isLooping = true } catch (e: Exception) {}
+                play()
+            }
+        } catch (e: Exception) {}
+        try {
+            val v = if (Build.VERSION.SDK_INT >= 31)
+                (ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+            else @Suppress("DEPRECATION") ctx.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            vibrator = v
+            val pattern = longArrayOf(0, 800, 500)
+            if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createWaveform(pattern, 0))
+            else @Suppress("DEPRECATION") v.vibrate(pattern, 0)
+        } catch (e: Exception) {}
+    }
 
     @Synchronized fun incoming(ctx: Context) {
         stop()
@@ -63,5 +102,8 @@ object Ringer {
         vibrator = null
         try { tone?.stopTone(); tone?.release() } catch (e: Exception) {}
         tone = null
+        // restore the user's alarm volume after a findAlarm()
+        try { audioMgr?.let { if (savedAlarmVol >= 0) it.setStreamVolume(AudioManager.STREAM_ALARM, savedAlarmVol, 0) } } catch (e: Exception) {}
+        savedAlarmVol = -1; audioMgr = null
     }
 }

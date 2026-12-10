@@ -61,6 +61,13 @@ class LocationService : Service(), LocationListener {
     @SuppressLint("MissingPermission")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) { stopSelf(); return START_NOT_STICKY }
+        if (intent?.action == STOP_RING) {
+            startFg()
+            try { Ringer.stop() } catch (e: Exception) {}
+            try { (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(4141) } catch (e: Exception) {}
+            if (!LocBus.running) stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent?.action == RING) {
             startFg()   // we were started via startForegroundService, so we must post a notification
             val h = intent.getStringExtra("handle")?.trim()?.lowercase()
@@ -84,6 +91,14 @@ class LocationService : Service(), LocationListener {
     }
 
     private fun ctx() = this
+
+    /** This phone's model (e.g. "Samsung Galaxy Note10+"), shown in the devices list like Find My Device. */
+    private fun deviceModel() = (Build.MANUFACTURER.replaceFirstChar { it.uppercase() } + " " + Build.MODEL).take(40)
+    /** This phone's battery percentage (0-100), or -1 if unknown. Shared so the finder sees it. */
+    private fun batteryPct(): Int = try {
+        (getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager)
+            .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+    } catch (e: Exception) { -1 }
 
     /** Load SK Call contacts (handle/name/pub) — only those with a public key can be located. */
     private fun loadPeers() {
@@ -150,6 +165,7 @@ class LocationService : Service(), LocationListener {
         val (email, pw) = creds() ?: return
         val j = JSONObject().put("id", myId).put("name", myName)
             .put("lat", loc.latitude).put("lon", loc.longitude).put("acc", loc.accuracy.toDouble())
+            .put("batt", batteryPct()).put("model", deviceModel())
             .put("ts", System.currentTimeMillis())
         try { groupWs?.send(SkLoc.seal(email, pw, j.toString().toByteArray(Charsets.UTF_8)).toByteString()) } catch (e: Exception) {}
     }
@@ -161,7 +177,8 @@ class LocationService : Service(), LocationListener {
             val j = JSONObject(String(plain, Charsets.UTF_8))
             val id = j.optString("id"); if (id.isBlank() || id == myId) return
             LocBus.update(LocBus.Member(id, j.optString("name", "Device"),
-                j.optDouble("lat"), j.optDouble("lon"), j.optDouble("acc"), j.optLong("ts"), false))
+                j.optDouble("lat"), j.optDouble("lon"), j.optDouble("acc"), j.optLong("ts"), false,
+                j.optInt("batt", -1), j.optString("model")))
         } catch (e: Exception) {}
     }
 
@@ -196,6 +213,7 @@ class LocationService : Service(), LocationListener {
         val loc = last ?: return
         val j = JSONObject().put("from", myHandle).put("name", myName)
             .put("lat", loc.latitude).put("lon", loc.longitude).put("acc", loc.accuracy.toDouble())
+            .put("batt", batteryPct()).put("model", deviceModel())
             .put("ts", System.currentTimeMillis())
         val sealed = client.sealPair(p.pub, j.toString().toByteArray(Charsets.UTF_8)) ?: return
         try { contactWs[p.handle]?.send(sealed.toByteString()) } catch (e: Exception) {}
@@ -209,7 +227,8 @@ class LocationService : Service(), LocationListener {
             if (j.optBoolean("ring")) { main.post { notifyRing(p.name.ifBlank { j.optString("name", p.handle) }) }; return }
             // key the member on the contact handle so the name stays stable (fall back to contact's saved name)
             LocBus.update(LocBus.Member("ct:${p.handle}", p.name.ifBlank { j.optString("name", p.handle) },
-                j.optDouble("lat"), j.optDouble("lon"), j.optDouble("acc"), j.optLong("ts"), false))
+                j.optDouble("lat"), j.optDouble("lon"), j.optDouble("acc"), j.optLong("ts"), false,
+                j.optInt("batt", -1), j.optString("model")))
         } catch (e: Exception) {}
     }
 
@@ -251,10 +270,12 @@ class LocationService : Service(), LocationListener {
         return null
     }
 
-    /** A contact rang us: ring the phone + a high-priority notice so we open SK Find. */
+    /** A contact "Play sound"-ed us: ring LOUDLY even on silent/vibrate (alarm stream) + a full-screen
+     *  notice with a Stop button, so the phone can be found. Rings up to 45s or until Stop is pressed. */
     private fun notifyRing(who: String) {
-        try { Ringer.incoming(this) } catch (e: Exception) {}
-        main.postDelayed({ try { Ringer.stop() } catch (e: Exception) {} }, 8000)
+        try { Ringer.findAlarm(this) } catch (e: Exception) {}
+        main.postDelayed({ try { Ringer.stop() } catch (e: Exception) {}
+            try { (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(4141) } catch (e: Exception) {} }, 45000)
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val ch = "sk_find_ring"
         if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(ch) == null) {
@@ -264,11 +285,14 @@ class LocationService : Service(), LocationListener {
         }
         val open = PendingIntent.getActivity(this, 7, Intent(this, FindActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val stopPi = PendingIntent.getService(this, 8, Intent(this, LocationService::class.java).setAction(STOP_RING),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, ch) else @Suppress("DEPRECATION") Notification.Builder(this)
-        b.setContentTitle("📍 $who aap ko dhoond raha hai")
-            .setContentText("Location dekhna chahte hain — SK Find khol kar location on karein")
+        b.setContentTitle("🔊 $who aap ka phone bajaa raha hai")
+            .setContentText("Phone dhoondhne ke liye awaaz baj rahi hai — band karne ke liye Stop dabayein")
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setAutoCancel(true).setContentIntent(open).setFullScreenIntent(open, true)
+            .addAction(Notification.Action.Builder(null, "⏹ Stop sound", stopPi).build())
         if (Build.VERSION.SDK_INT < 26) @Suppress("DEPRECATION") b.setPriority(Notification.PRIORITY_MAX)
         try { nm.notify(4141, b.build()) } catch (e: Exception) {}
     }
@@ -317,6 +341,7 @@ class LocationService : Service(), LocationListener {
         private const val CHANNEL = "sk_find"
         const val STOP = "pk.sktech.ytdl.FIND_STOP"
         const val RING = "pk.sktech.ytdl.FIND_RING"
+        const val STOP_RING = "pk.sktech.ytdl.FIND_STOP_RING"
 
         /** Alert a contact: makes their phone ring + a high-priority notice, so they open SK Find and
          *  share/check location. Only reaches them if their SK Find is running (location on). */
@@ -341,7 +366,8 @@ class LocationService : Service(), LocationListener {
 
 /** Shared hub between the location service and the map screen. */
 object LocBus {
-    data class Member(val id: String, val name: String, val lat: Double, val lon: Double, val acc: Double, val ts: Long, val me: Boolean)
+    data class Member(val id: String, val name: String, val lat: Double, val lon: Double, val acc: Double, val ts: Long, val me: Boolean,
+                      val batt: Int = -1, val model: String = "")
     @Volatile var running = false
     private val members = ConcurrentHashMap<String, Member>()
     @Volatile var listener: ((List<Member>) -> Unit)? = null

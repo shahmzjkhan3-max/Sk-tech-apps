@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -359,9 +360,10 @@ class FindActivity : Activity() {
         // ---- you ----
         val me = members.firstOrNull { it.me }
         list.addView(sectionLabel("Aap"))
+        val meBatt = if (me != null && me.batt in 0..100) "  ·  🔋${me.batt}%" else ""
         list.addView(tv("📱 ${acct.displayName().ifBlank { acct.handle() }}  ·  " +
             (if (LocationService.isSharing(this)) "Share: ON" else "Share: OFF") +
-            (if (me != null) "  ·  ${ago(me.ts)}" else ""), 14f).apply {
+            (if (me != null) "  ·  ${ago(me.ts)}" else "") + meBatt, 14f).apply {
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener { if (me != null) web?.evaluateJavascript("focusOn('${me.id}');", null) else toast("Apni location ke liye Share ON karein aur location on karein") }
         })
@@ -398,7 +400,8 @@ class FindActivity : Activity() {
         return out.distinctBy { it.first }
     }
 
-    /** One contact row: tick (multi-select) + name/status + 🔔 ring. */
+    /** One device row (Find-My-Device style): tick (multi-select) + name + model/battery/last-seen.
+     *  Tap it to open the details screen (Play sound, Get directions, map). */
     private fun contactRow(h: String, nm: String, m: LocBus.Member?): View {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(2), dp(4), dp(2), dp(4)) }
         row.addView(CheckBox(this).apply {
@@ -406,25 +409,71 @@ class FindActivity : Activity() {
             setOnCheckedChangeListener { _, on -> if (on) selected.add(h) else selected.remove(h); applyMapSelection() }
         })
         val live = m != null && System.currentTimeMillis() - m.ts < 60_000
+        val model = m?.model?.takeIf { it.isNotBlank() }
+        val battTxt = if (m != null && m.batt in 0..100) "  ·  🔋${m.batt}%" else ""
         val status = when {
-            m == null -> "⚪ Location abhi nahi — unka SK Find on nahi"
-            live -> "🟢 Live  ·  ${ago(m.ts)}"
-            else -> "⚪ Aakhri bar ${ago(m.ts)}"
+            m == null -> "SK ID $h  ·  ⚪ Location abhi nahi — unka SK Find on nahi"
+            live -> "${model ?: "SK ID $h"}  ·  🟢 Live$battTxt"
+            else -> "${model ?: "SK ID $h"}  ·  ⚪ ${ago(m.ts)}$battTxt"
         }
         val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; isClickable = true
-            setOnClickListener { if (m != null) web?.evaluateJavascript("focusOn('ct:$h');", null) else toast("${nm.ifBlank { h }} ki location abhi nahi aayi") }
+            setOnClickListener { deviceDetails(h, nm, LocBus.snapshot().firstOrNull { it.id == "ct:$h" }) }
         }
-        info.addView(tv("👤 ${nm.ifBlank { h }}", 15f))
-        info.addView(tv("SK ID $h  ·  $status", 12f, if (live) Color.parseColor("#34d399") else Color.LTGRAY))
+        info.addView(tv("📱 ${nm.ifBlank { h }}", 15f))
+        info.addView(tv(status, 12f, if (live) Color.parseColor("#34d399") else Color.LTGRAY))
         row.addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         row.addView(Button(this).apply {
-            text = "🔔"; textSize = 20f; isAllCaps = false; background = null
-            setOnClickListener {
-                LocationService.ring(this@FindActivity, h)
-                toast("🔔 ${nm.ifBlank { h }} ko ring bheji — agar unka SK Find on hai to unke phone par bajegi")
-            }
+            text = "›"; textSize = 22f; isAllCaps = false; background = null; setTextColor(Color.LTGRAY)
+            setOnClickListener { deviceDetails(h, nm, LocBus.snapshot().firstOrNull { it.id == "ct:$h" }) }
         })
         return row
+    }
+
+    /** Find-My-Device style details for one contact's phone: model, last seen, battery, and actions
+     *  (Play sound even on silent, Get directions, show on map). */
+    private fun deviceDetails(h: String, nm: String, m: LocBus.Member?) {
+        LocBus.listener = null   // leave the map screen; re-attached when we return
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0b1220")); setPadding(dp(18), dp(16), dp(18), dp(24)) }
+        root.addView(bigBtn("← Wapis", "#334155") { mapScreen() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+
+        val model = m?.model?.takeIf { it.isNotBlank() }
+        root.addView(tv("📱 ${nm.ifBlank { h }}", 24f, bold = true))
+        if (model != null) root.addView(tv(model, 15f, Color.parseColor("#93c5fd")).apply { setPadding(0, dp(2), 0, 0) })
+        root.addView(tv("SK ID $h", 13f, Color.LTGRAY).apply { setPadding(0, dp(2), 0, dp(10)) })
+
+        // last seen + battery + carrier-style line
+        val live = m != null && System.currentTimeMillis() - m.ts < 60_000
+        val seen = when { m == null -> "Location abhi nahi aayi — unka SK Find on nahi"; live -> "Abhi live (${ago(m.ts)})"; else -> "Aakhri bar ${ago(m.ts)}" }
+        root.addView(tv("🕒 $seen", 14f, Color.WHITE).apply { setPadding(0, dp(2), 0, dp(4)) })
+        if (m != null && m.batt in 0..100) {
+            val icon = if (m.batt <= 15) "🪫" else "🔋"
+            root.addView(tv("$icon Battery: ${m.batt}%", 14f, if (m.batt <= 15) Color.parseColor("#f87171") else Color.WHITE).apply { setPadding(0, dp(2), 0, dp(10)) })
+        }
+
+        // --- actions ---
+        root.addView(bigBtn("🔊 Play sound (silent par bhi bajegi)", "#2563eb") {
+            LocationService.ring(this, h)
+            toast("🔊 ${nm.ifBlank { h }} ke phone par awaaz bheji — agar unka SK Find on hai to silent mode mein bhi 45s tak bajegi")
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+
+        root.addView(bigBtn("📍 Map par dekhein", "#334155") {
+            mapScreen(); main.postDelayed({ web?.evaluateJavascript("focusOn('ct:$h');", null) }, 700)
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+
+        root.addView(bigBtn("🧭 Get directions (raasta)", "#334155") {
+            if (m == null) { toast("Location abhi nahi aayi"); return@bigBtn }
+            try {
+                val label = Uri.encode(nm.ifBlank { h })
+                startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+                    Uri.parse("geo:${m.lat},${m.lon}?q=${m.lat},${m.lon}($label)")))
+            } catch (e: Exception) {
+                try { startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+                    Uri.parse("https://www.google.com/maps/search/?api=1&query=${m.lat},${m.lon}"))) }
+                catch (e2: Exception) { toast("Koi map app nahi mili") }
+            }
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+
+        setContentView(ScrollView(this).apply { addView(root) })
     }
 
     /** Show on the map only the ticked contacts (plus you); nothing ticked = show everyone. */
