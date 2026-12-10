@@ -445,7 +445,7 @@ class ScreenRecordService : Service() {
         try { projection?.stop() } catch (e: Exception) {}
         projection = null
         try { mixThread?.join(1500) } catch (e: Exception) {}
-        try { mixVenc?.signalEndOfStream() } catch (e: Exception) {}
+        try { mixVenc?.signalEndOfInputStream() } catch (e: Exception) {}
         try { mixDrainLatch?.await(2500, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (e: Exception) {}
         try { mixVideoDrain?.join(800) } catch (e: Exception) {}
         try { mixAudioDrain?.join(800) } catch (e: Exception) {}
