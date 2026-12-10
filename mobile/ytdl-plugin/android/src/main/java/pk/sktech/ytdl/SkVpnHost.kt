@@ -6,6 +6,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
 
 /**
  * The exit side (home phone, in Pakistan). For every flow the away phone opens, this opens the REAL
@@ -84,13 +85,27 @@ class SkVpnHost {
         }.apply { isDaemon = true; name = "skvpn-host-tcp-$flow" }.start()
     }
 
+    // Writes to the real server run on this flow's own writer thread, never on the link's receive
+    // thread — otherwise a big upload that the server drains slowly would block the whole pipe.
     private inner class HostTcp(val flow: Int, val sock: Socket) : HostFlow {
         private val os = sock.getOutputStream()
-        override fun onData(payload: ByteArray) {
-            try { synchronized(os) { os.write(payload); os.flush() } }
-            catch (e: Exception) { onClose(); flows.remove(flow); try { link.send(SkVpnProto.close(flow)) } catch (x: Exception) {} }
+        private val q = LinkedBlockingQueue<ByteArray>()
+        @Volatile private var done = false
+        init {
+            Thread {
+                try {
+                    while (true) {
+                        val b = q.take()
+                        if (b.isEmpty()) break
+                        os.write(b); os.flush()
+                    }
+                } catch (e: Exception) {
+                    if (flows.remove(flow) != null) { try { link.send(SkVpnProto.close(flow)) } catch (x: Exception) {} }
+                } finally { try { sock.close() } catch (e: Exception) {} }
+            }.apply { isDaemon = true; name = "skvpn-host-wr-$flow"; start() }
         }
-        override fun onClose() { try { sock.close() } catch (e: Exception) {} }
+        override fun onData(payload: ByteArray) { if (!done) q.offer(payload) }
+        override fun onClose() { done = true; q.offer(ByteArray(0)) }
     }
 
     // ---- UDP ----

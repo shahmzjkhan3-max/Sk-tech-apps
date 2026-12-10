@@ -156,6 +156,6 @@ class SkVpnService : VpnService() {
         const val ACTION_STOP = "pk.sktech.vpn.STOP"
         private const val CH = "skvpn"
         private const val NOTIF_ID = 42
-        private const val MTU = 8500
+        private const val MTU = 1500
     }
 }

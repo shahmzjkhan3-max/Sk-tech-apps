@@ -11,6 +11,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -150,12 +151,28 @@ class Socks5Bridge(private val link: SkVpnLink) {
         try { c.close() } catch (e: Exception) {}
     }
 
+    // Downstream bytes are written on this flow's OWN writer thread, never on the link's receive
+    // thread. Writing straight on the receive thread was the bug behind "WhatsApp pic send nahi hui":
+    // a slow/large transfer makes the socket write block on TCP backpressure, which froze the whole
+    // pipe and every other flow with it.
     private inner class TcpFlow(val flow: Int, val sock: Socket, val out: OutputStream) : Flow {
-        override fun onData(payload: ByteArray) {
-            try { synchronized(out) { out.write(payload); out.flush() } }
-            catch (e: Exception) { onClose(); try { link.send(SkVpnProto.close(flow)) } catch (x: Exception) {} }
+        private val q = LinkedBlockingQueue<ByteArray>()
+        @Volatile private var done = false
+        init {
+            Thread {
+                try {
+                    while (true) {
+                        val b = q.take()
+                        if (b.isEmpty()) break // poison pill = close
+                        out.write(b); out.flush()
+                    }
+                } catch (e: Exception) {
+                    if (flows.remove(flow) != null) { try { link.send(SkVpnProto.close(flow)) } catch (x: Exception) {} }
+                } finally { try { sock.close() } catch (e: Exception) {} }
+            }.apply { isDaemon = true; name = "skvpn-wr-$flow"; start() }
         }
-        override fun onClose() { try { sock.close() } catch (e: Exception) {} }
+        override fun onData(payload: ByteArray) { if (!done) q.offer(payload) }
+        override fun onClose() { done = true; q.offer(ByteArray(0)) }
     }
 
     // ---- UDP ASSOCIATE (needed for DNS and QUIC) ----
