@@ -223,16 +223,25 @@ class CallManager private constructor() {
      *                (routes on its own), else the earpiece.
      */
     fun setSpeaker(ctx: Context, on: Boolean) {
-        session?.let { it.speakerLoud = on }   // loudspeaker → software volume boost on playback
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        session?.let {
+            it.speakerLoud = on   // loudspeaker → extra software volume boost on playback
+            // far-voice playback boost for the route we are switching to, so it is audible everywhere:
+            //   loudspeaker → big boost; Bluetooth earbud → medium; earpiece → clear-but-smaller.
+            it.rxGain = when {
+                on -> CallSession.SPK_GAIN
+                hasBluetoothHeadset(am) -> CallSession.BT_GAIN
+                else -> CallSession.EAR_GAIN
+            }
+        }
         // setCommunicationDevice needs communication mode; make sure we are in it (harmless if already).
         try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (e: Exception) {}
-        // Loudness: on the loudspeaker raise the in-call stream to full (this is the CLEAN way to be loud,
-        // unlike multiplying the PCM which distorts). On earpiece/headset keep a strong-but-safe level.
+        // Loudness: raise the in-call stream to full on every route (this is the CLEAN way to be loud,
+        // unlike multiplying the PCM which distorts). The earpiece/earbud is physically limited, so full
+        // stream volume there is safe and is what makes the far voice actually audible.
         try {
             val max = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
-            val want = if (on) max else maxOf(1, (max * 0.85).toInt())
-            am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, want, 0)
+            am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, max, 0)
         } catch (e: Exception) {}
         try {
             // API 31+: setCommunicationDevice is the reliable path. IMPORTANT: do NOT clearCommunicationDevice()
@@ -274,19 +283,26 @@ class CallManager private constructor() {
     fun setRoute(ctx: Context, route: Int) {
         when (route) {
             1 -> setSpeaker(ctx, true)        // loudspeaker
-            2 -> setSpeaker(ctx, false)       // bluetooth/headset (setSpeaker(false) already prefers it)
+            2 -> {                            // bluetooth/headset
+                // Belt-and-suspenders: start the SCO link explicitly before routing. Some OEMs do not
+                // actually carry call audio to a Bluetooth earbud from setCommunicationDevice alone, so
+                // without this the earbud stayed silent. startSco() is harmless if it is already up.
+                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                try { startSco(am) } catch (e: Exception) {}
+                setSpeaker(ctx, false)        // setSpeaker(false) prefers BT and sets BT playback gain
+            }
             else -> forceEarpiece(ctx)        // earpiece (ear se) — ignore BT even if connected
         }
     }
 
     /** Force the phone's earpiece (hold-to-ear), regardless of a connected Bluetooth/wired headset. */
     fun forceEarpiece(ctx: Context) {
-        session?.let { it.speakerLoud = false }
+        session?.let { it.speakerLoud = false; it.rxGain = CallSession.EAR_GAIN }
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (e: Exception) {}
         try {
             val max = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
-            am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, maxOf(1, (max * 0.9).toInt()), 0)
+            am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, max, 0)
         } catch (e: Exception) {}
         try {
             if (Build.VERSION.SDK_INT >= 31) {
@@ -441,6 +457,11 @@ class CallSession(
     private var agc: AutomaticGainControl? = null
     // loudspeaker software boost (hardware loudspeaker volume alone is weak for voice-comm streams)
     @Volatile var speakerLoud = false
+    // Software loudness applied to the FAR party's decoded voice on playback, per chosen output route.
+    // The decoded ADPCM voice is quiet on its own, so WITHOUT this the earpiece / Bluetooth earbud were
+    // almost inaudible — only the loudspeaker (which got the boost) carried the voice. Now every route
+    // gets its own boost so you can hear the far party on earpiece and Bluetooth too.
+    @Volatile var rxGain = CallSession.EAR_GAIN
     // live playback track — kept so setSpeaker() can pin the output straight to it (setPreferredDevice),
     // which routes to the loudspeaker reliably even on OEMs where setCommunicationDevice is ignored.
     @Volatile var playTrack: AudioTrack? = null
@@ -472,6 +493,12 @@ class CallSession(
         // volume, so extra loudness can only come from a hotter signal — this raises the RMS so the
         // loudspeaker is clearly loud (user can still trim with the volume rocker). Clean, no hard clip.
         const val SPK_GAIN = 9.0f
+        // Earpiece / Bluetooth playback boost (tanh soft-limiter). The raw decoded voice was near-inaudible
+        // on the earpiece and on a Bluetooth earbud (only the loudspeaker got a boost), so each route now
+        // gets a clear boost of its own. Earpiece is close to the ear so it needs less than the loudspeaker;
+        // a Bluetooth earbud is usually a touch quieter so it gets a little more.
+        const val EAR_GAIN = 3.0f
+        const val BT_GAIN = 3.5f
         // Optional recording tap. The screen recorder sets this during a call so it can mix BOTH voices
         // straight from the CLEAN call PCM (16 kHz mono PCM16) instead of catching the far party's voice
         // off the loudspeaker. That acoustic loudspeaker→mic path is exactly what put echo / "barbarahat"
@@ -814,7 +841,10 @@ class CallSession(
                     // Loud: the main loudness is the voice-call stream raised to MAX in setSpeaker(); on top
                     // of that a 1.8x software gain makes the loudspeaker clearly loud. (The old 3x multiply
                     // clipped badly → "phati phati"; 1.8x stays clean while being plenty loud.)
-                    if (speakerLoud) amplifyTx(p, p.size, SPK_GAIN)   // soft-limited: loud on the loudspeaker, no clipping
+                    // Boost the far voice for whatever output is in use (loudspeaker / earpiece / Bluetooth).
+                    // Earlier only the loudspeaker was boosted, so the earpiece and Bluetooth earbud were
+                    // near-silent — this is why the far party's voice "only came on loudspeaker".
+                    val g = rxGain; if (g > 1.05f) amplifyTx(p, p.size, g)   // soft-limited: loud but no clipping
                     track.write(p, 0, p.size)
                 }
             } catch (e: Exception) {
