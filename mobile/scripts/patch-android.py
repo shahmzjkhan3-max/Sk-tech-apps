@@ -51,4 +51,49 @@ if "android.intent.action.SEND" not in m:
     i = m.index("</intent-filter>") + len("</intent-filter>")
     m = m[:i] + share + m[i:]
 manifest.write_text(m)
+
+# Keep the whole web UI below the status bar (notification line) and above the nav bar.
+# On Android 15 the window draws edge-to-edge by default, so without this the header would
+# sit under the clock / battery icons. The WebView does not always pass safe-area insets to
+# CSS env(), so we pad the content view by the system-bar insets in MainActivity ourselves.
+mains = list((app / "src/main/java").rglob("MainActivity.java"))
+if mains:
+    main_file = mains[0]
+    pkg = re.search(r"package\s+([\w.]+);", main_file.read_text())
+    if pkg:
+        main_file.write_text(
+            "package " + pkg.group(1) + ";\n\n"
+            "import android.graphics.Color;\n"
+            "import android.os.Build;\n"
+            "import android.os.Bundle;\n"
+            "import android.view.View;\n"
+            "import android.view.WindowInsets;\n\n"
+            "import com.getcapacitor.BridgeActivity;\n\n"
+            "public class MainActivity extends BridgeActivity {\n"
+            "    @Override\n"
+            "    public void onCreate(Bundle savedInstanceState) {\n"
+            "        super.onCreate(savedInstanceState);\n"
+            "        getWindow().setStatusBarColor(Color.parseColor(\"#111827\"));\n"
+            "        getWindow().setNavigationBarColor(Color.parseColor(\"#0f172a\"));\n"
+            "        final View content = getWindow().getDecorView().findViewById(android.R.id.content);\n"
+            "        content.setOnApplyWindowInsetsListener((v, insets) -> {\n"
+            "            int top, bottom, left, right;\n"
+            "            if (Build.VERSION.SDK_INT >= 30) {\n"
+            "                android.graphics.Insets bars = insets.getInsets(\n"
+            "                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());\n"
+            "                top = bars.top; bottom = bars.bottom; left = bars.left; right = bars.right;\n"
+            "            } else {\n"
+            "                top = insets.getSystemWindowInsetTop();\n"
+            "                bottom = insets.getSystemWindowInsetBottom();\n"
+            "                left = insets.getSystemWindowInsetLeft();\n"
+            "                right = insets.getSystemWindowInsetRight();\n"
+            "            }\n"
+            "            v.setPadding(left, top, right, bottom);\n"
+            "            return insets;\n"
+            "        });\n"
+            "        content.requestApplyInsets();\n"
+            "    }\n"
+            "}\n")
+        print("patched", main_file)
+
 print("patched", gradle, manifest)

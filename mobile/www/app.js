@@ -138,9 +138,17 @@ function jobRow(id, url, kind) {
   return li;
 }
 
-function jobFailed(li, msg) {
+function jobFailed(li, msg, retry) {
   li.querySelector(".state").innerHTML = msg === "Cancelled" ? "Cancelled" : `<span class="err">❌ ${esc(friendly(msg))}</span>`;
   li.querySelector(".cancel")?.remove();
+  const act = li.querySelector(".row-actions");
+  // a failed download gets a Retry button so the user can try again with one tap
+  if (retry && msg !== "Cancelled" && act && !act.querySelector(".retry")) {
+    const b = document.createElement("button");
+    b.className = "btn ghost sm retry"; b.textContent = "🔄 Dobara koshish";
+    b.onclick = () => { li.remove(); retry(); };
+    act.append(b);
+  }
   jobDone();
 }
 
@@ -161,7 +169,7 @@ async function addJob(url, kind, args) {
     setTimeout(() => li.remove(), 2500);
     jobDone();
   } catch (e) {
-    jobFailed(li, String(e?.message || e));
+    jobFailed(li, String(e?.message || e), () => addJob(url, kind, args));
   }
 }
 
@@ -278,7 +286,15 @@ function renderFiles() {
       btn("Open with…", () => Ytdl.open({ uri: f.uri, mime: f.mime }).catch((e) => toast(String(e.message || e))));
       btn("Share", () => Ytdl.share({ uri: f.uri, mime: f.mime }).catch((e) => toast(String(e.message || e))));
     }
-    btn("✕", () => { const all = store.get("files", []); all.splice(i, 1); store.set("files", all); renderFiles(); if (!all.length) location.reload(); });
+    btn("🗑 Delete", async () => {
+      if (!confirm(`"${f.name}" delete karein? File phone se hat jayegi.`)) return;
+      try {
+        if (native && (f.uri || f.path)) await Ytdl.deleteFile({ uri: f.uri, path: f.pending ? f.path : undefined });
+        toast("🗑 File delete ho gayi");
+      } catch (e) { toast(String(e?.message || e)); }
+      // remove from the list whatever happened (if the file was already gone, this tidies the list)
+      const all = store.get("files", []); all.splice(i, 1); store.set("files", all); renderFiles(); if (!all.length) location.reload();
+    });
     return li;
   }));
 }

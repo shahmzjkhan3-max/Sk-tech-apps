@@ -131,20 +131,30 @@ class PlayerActivity : Activity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
             setShadowLayer(4f, 0f, 0f, Color.BLACK); setPadding(dp(14), 0, dp(14), dp(4))
         }
-        speedButton = chip("⏩ 1x") { speedDialog() }
+        // icon-only controls (no text labels); each still has a tooltip for a long-press
+        speedButton = chip("⏩", "Speed") { speedDialog() }
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), 0, dp(8), 0)
-            addView(chip("✕") { done(null) })
-            addView(chip("⛶ Size") { sizeDialog() })
-            addView(chip("🗣 Language") { audioDialog() })
-            addView(chip("CC Captions") { captionDialog() })
-            addView(chip("🎚 Sound") { soundDialog() })
+            addView(chip("✕", "Band karein") { done(null) })
+            addView(chip("⛶", "Size / aspect") { sizeDialog() })
+            addView(chip("🗣", "Audio language") { audioDialog() })
+            addView(chip("CC", "Captions") { captionDialog() })
+            addView(chip("🎚", "Sound") { soundDialog() })
             addView(speedButton)
-            addView(chip("⧉ Mini") { enterPip(manual = true) }.apply { setOnLongClickListener { pipSettingDialog(); true } })
+            addView(chip("⧉", "Mini player") { enterPip(manual = true) }.apply { setOnLongClickListener { pipSettingDialog(); true } })
         }
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(12), 0, dp(10))
+            // keep the controls below the status bar / notch when the bar is shown
+            val basePadTop = dp(12)
+            setOnApplyWindowInsetsListener { v, insets ->
+                val t = if (Build.VERSION.SDK_INT >= 30)
+                    insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()).top
+                else insets.systemWindowInsetTop
+                v.setPadding(v.paddingLeft, basePadTop + t, v.paddingRight, v.paddingBottom)
+                insets
+            }
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.argb(200, 0, 0, 0), Color.TRANSPARENT))
             addView(label)
             addView(HorizontalScrollView(this@PlayerActivity).apply { isHorizontalScrollBarEnabled = false; addView(buttons) })
@@ -482,7 +492,8 @@ class PlayerActivity : Activity() {
     private fun setSpeed(s: Float) {
         speed = s
         player?.setPlaybackSpeed(s)
-        speedButton.text = "⏩ ${fmt(s)}x"
+        // icon-only at normal speed; show the multiplier only when it is not 1x
+        speedButton.text = if (s == 1f) "⏩" else "⏩${fmt(s)}x"
     }
 
     private fun fmt(f: Float) = if (f == f.toInt().toFloat()) f.toInt().toString() else f.toString()
@@ -622,12 +633,18 @@ class PlayerActivity : Activity() {
         }
     }
 
-    private fun chip(label: String, onClick: () -> Unit) = Button(this).apply {
-        text = label; textSize = 13f; isAllCaps = false; setTextColor(Color.WHITE)
-        background = GradientDrawable().apply { setColor(Color.argb(120, 255, 255, 255)); cornerRadius = dp(18).toFloat() }
-        minHeight = dp(36); minimumHeight = dp(36); minWidth = 0; minimumWidth = 0
-        setPadding(dp(12), 0, dp(12), 0)
-        layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) }
+    private fun chip(label: String, tip: String? = null, onClick: () -> Unit) = Button(this).apply {
+        text = label; textSize = 16f; isAllCaps = false; setTextColor(Color.WHITE)
+        background = GradientDrawable().apply { setColor(Color.argb(120, 255, 255, 255)); cornerRadius = dp(20).toFloat() }
+        minHeight = dp(40); minimumHeight = dp(40); minWidth = dp(44); minimumWidth = dp(44)
+        gravity = Gravity.CENTER
+        setPadding(dp(10), 0, dp(10), 0)
+        if (tip != null) {
+            contentDescription = tip
+            if (Build.VERSION.SDK_INT >= 26) tooltipText = tip
+            setOnLongClickListener { toast(tip); true }
+        }
+        layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)).apply { marginEnd = dp(8) }
         setOnClickListener { onClick() }
     }
 

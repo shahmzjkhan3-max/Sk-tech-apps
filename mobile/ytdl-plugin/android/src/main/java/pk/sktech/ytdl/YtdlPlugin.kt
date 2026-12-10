@@ -10,6 +10,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
@@ -744,6 +745,41 @@ class YtdlPlugin : Plugin() {
             call.resolve()
         } catch (e: Exception) {
             call.reject("Could not share: ${e.message}")
+        }
+    }
+
+    /** Delete a downloaded file: works for a saved file (content URI from Downloads / "Save as")
+     *  and for a not-yet-saved cache copy (raw path). */
+    @PluginMethod
+    fun deleteFile(call: PluginCall) {
+        val uriStr = call.getString("uri")
+        val path = call.getString("path")
+        io.execute {
+            try {
+                var ok = false
+                if (!path.isNullOrBlank()) {
+                    val f = File(path)
+                    ok = !f.exists() || f.delete()
+                }
+                if (!uriStr.isNullOrBlank()) {
+                    val uri = Uri.parse(uriStr)
+                    ok = when (uri.scheme) {
+                        "file" -> uri.path?.let { val f = File(it); !f.exists() || f.delete() } ?: false
+                        "content" -> try {
+                            if (DocumentsContract.isDocumentUri(context, uri))
+                                DocumentsContract.deleteDocument(context.contentResolver, uri)
+                            else context.contentResolver.delete(uri, null, null) > 0
+                        } catch (e: Exception) {
+                            try { context.contentResolver.delete(uri, null, null) > 0 } catch (e2: Exception) { false }
+                        }
+                        else -> false
+                    }
+                }
+                if (ok) call.resolve(JSObject().put("deleted", true))
+                else call.reject("File delete nahi hui (shayad pehle hi hat chuki hai, ya phone ne ijazat nahi di).")
+            } catch (e: Exception) {
+                call.reject("Delete nahi ho saki: ${e.message}")
+            }
         }
     }
 

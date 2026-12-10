@@ -95,7 +95,22 @@ class RemoteActivity : Activity() {
             list.addView(text("No computer added yet.\n\nOn the computer: open SK Downloader → tick “Let my phone see and control this computer” → set a password. Then tap ➕ below.", 15f, Color.LTGRAY).apply { setPadding(0, dp(8), 0, dp(16)) })
         }
         for (c in computers) {
-            list.addView(card("💻  ${c.name}", "SK ID ${RemoteClient.prettyId(RemoteClient.skId(c.id))}" + (if (c.addrs.isNotEmpty()) "  ·  " + c.addrs.take(2).joinToString(" · ") else ""), { open(c) }, { manage(c) }))
+            val cardView = card("💻  ${c.name}", "SK ID ${RemoteClient.prettyId(RemoteClient.skId(c.id))}" + (if (c.addrs.isNotEmpty()) "  ·  " + c.addrs.take(2).joinToString(" · ") else ""), { open(c) }, { manage(c) })
+            // a visible ✏ button to rename / remove this computer (so the user does not have to discover long-press)
+            val editBtn = Button(this).apply {
+                text = "✏"; textSize = 18f; setTextColor(Color.WHITE); isAllCaps = false
+                background = GradientDrawable().apply { setColor(Color.parseColor("#334155")); cornerRadius = dp(14).toFloat() }
+                setPadding(0, 0, 0, 0); minWidth = 0; minimumWidth = 0
+                contentDescription = "Rename / Remove"
+                setOnClickListener { manage(c) }
+            }
+            val rowL = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(cardView, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                addView(editBtn, LinearLayout.LayoutParams(dp(52), dp(52)).apply { marginStart = dp(8) })
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) }
+            }
+            list.addView(rowL)
         }
         list.addView(bigButton("➕  Add a computer") { addComputer() }.apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(12)
@@ -105,7 +120,7 @@ class RemoteActivity : Activity() {
             "Your own other phone can then see and control this one. Tap to set up.", { hostDialog() }, { hostDialog() }).apply {
             (layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(10)
         })
-        list.addView(text("🌍 Works from anywhere: on the same Wi-Fi it connects directly; on mobile data or in another country it connects through the internet automatically (still encrypted end-to-end). No VPN, no other app, no IP address needed.\n\nThe computer only has to be on, awake, with SK Downloader open (it can stay in the tray).\n\nLong-press a computer to rename or remove it.", 13f, Color.GRAY).apply { setPadding(0, dp(18), 0, 0) })
+        list.addView(text("🌍 Works from anywhere: on the same Wi-Fi it connects directly; on mobile data or in another country it connects through the internet automatically (still encrypted end-to-end). No VPN, no other app, no IP address needed.\n\nThe computer only has to be on, awake, with SK Downloader open (it can stay in the tray).\n\n✏ ke button se kisi bhi computer ka naam badlein (jaise “Mera Laptop”, “Office PC”) ya use hata dein — taake pehchanna aasan ho.", 13f, Color.GRAY).apply { setPadding(0, dp(18), 0, 0) })
         list.addView(bigButton("Close", Color.parseColor("#334155")) { finish() }.apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(18)
         })
