@@ -251,6 +251,8 @@ class CallManager private constructor() {
                 // a wired headset routes automatically once the speakerphone is off
             }
         } catch (e: Exception) {}
+        // OEM-proof: also pin the live playback track straight to the chosen output.
+        try { if (Build.VERSION.SDK_INT >= 23) session?.pinTrackRoute(ctx, on) } catch (e: Exception) {}
     }
 
     private fun hasBluetoothHeadset(am: AudioManager): Boolean = try {
@@ -364,6 +366,9 @@ class CallSession(
     private var agc: AutomaticGainControl? = null
     // loudspeaker software boost (hardware loudspeaker volume alone is weak for voice-comm streams)
     @Volatile var speakerLoud = false
+    // live playback track — kept so setSpeaker() can pin the output straight to it (setPreferredDevice),
+    // which routes to the loudspeaker reliably even on OEMs where setCommunicationDevice is ignored.
+    @Volatile var playTrack: AudioTrack? = null
     // mic noise cancellation / echo cancel — user-toggleable; ON by default. Setting it flips the
     // hardware effects live (custom setter avoids a JVM clash with an explicit setter method).
     @Volatile var noiseCancel = true
@@ -661,6 +666,9 @@ class CallSession(
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                     .setBufferSizeInBytes(maxOf(min, 640 * 2 * 3)).setTransferMode(AudioTrack.MODE_STREAM).build()
                 try { track.setVolume(AudioTrack.getMaxVolume()) } catch (e: Exception) {}   // play at full track volume
+                playTrack = track
+                // apply the current route to this fresh track (speaker on a video call, earpiece on voice)
+                try { if (Build.VERSION.SDK_INT >= 23) pinTrackRoute(ctx, speakerLoud) } catch (e: Exception) {}
                 track.play()
                 // Adaptive jitter buffer: wait for a small cushion before playing, and re-fill whenever the
                 // network runs dry — this is what turns "ruk-ruk" (stuttering) audio into smooth speech on a
@@ -676,13 +684,29 @@ class CallSession(
                     if (p == null) { filling = true; continue }   // ran dry → rebuild the cushion before resuming
                     // Loudspeaker ki aawaz kam aati thi: on loudspeaker apply a software gain (~2.2x) to the
                     // decoded PCM16 so it is clearly louder, with hard clipping so it never wraps/distorts.
-                    if (speakerLoud) amplify(p, 2.2f)
+                    if (speakerLoud) amplify(p, 3.0f)
                     track.write(p, 0, p.size)
                 }
             } catch (e: Exception) {
-            } finally { try { track?.stop(); track?.release() } catch (e: Exception) {} }
+            } finally { playTrack = null; try { track?.stop(); track?.release() } catch (e: Exception) {} }
         }
         playThread = t; t.isDaemon = true; t.start()
+    }
+
+    /** Pin the live playback track straight to the loudspeaker (on=true) or earpiece/headset (on=false).
+     *  This is the OEM-proof route: some phones ignore AudioManager.setCommunicationDevice, but an
+     *  AudioTrack honours its own setPreferredDevice. */
+    @android.annotation.TargetApi(23)
+    fun pinTrackRoute(ctx: Context, on: Boolean) {
+        val tr = playTrack ?: return
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        fun out(vararg types: Int) = outs.firstOrNull { it.type in types }
+        val dev = if (on) out(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+            else (out(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
+                ?: out(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET)
+                ?: out(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE))
+        try { tr.setPreferredDevice(dev) } catch (e: Exception) {}
     }
 }
 
