@@ -102,8 +102,35 @@ jobs:
             cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/SK-Call.apk"
           fi
 
+      - name: Build SK VPN
+        env:
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          APP_VERSION: ${{ env.VERSION }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          DST=apps/sk-vpn/app/src/main/java/pk/sktech/ytdl; mkdir -p "$DST"
+          for f in SkVpnProto SkVpnCrypto SkVpnLink Socks5Bridge SkVpnHost SkVpnService SkVpnHostService SkVpnBootReceiver SkVpnActivity SkVpnStore; do cp "$SRC/$f.kt" "$DST/"; done
+          python3 tools/genicons.py vpn apps/sk-vpn/app/src/main/res
+          rm -f apps/sk-vpn/app/src/main/res/ic_launcher_store.png
+          cd apps/sk-vpn
+          if [ "$SIGNED" = "1" ]; then
+            gradle assembleRelease --no-daemon \
+              -Pandroid.injected.signing.store.file="$RUNNER_TEMP/r.jks" \
+              -Pandroid.injected.signing.store.password="$KS_PASS" \
+              -Pandroid.injected.signing.key.alias="${KS_ALIAS:-sktech}" \
+              -Pandroid.injected.signing.key.password="$KS_PASS" \
+              -Pandroid.injected.signing.v1-enabled=true \
+              -Pandroid.injected.signing.v2-enabled=true \
+              -Pandroid.injected.signing.v3-enabled=true
+            cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/SK-VPN.apk"
+          else
+            gradle assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/SK-VPN.apk"
+          fi
+
       - name: Sizes
-        run: ls -la "$GITHUB_WORKSPACE"/SK-Call.apk "$GITHUB_WORKSPACE"/SK-Find-Me.apk
+        run: ls -la "$GITHUB_WORKSPACE"/SK-Call.apk "$GITHUB_WORKSPACE"/SK-Find-Me.apk "$GITHUB_WORKSPACE"/SK-VPN.apk
 
       - uses: softprops/action-gh-release@v2
         with:
@@ -114,6 +141,8 @@ jobs:
             Standalone apps (Downloader se alag, chhote APK):
             - **SK Call** (voice/video/message by SK ID): SK-Call.apk
             - **SK Find Me** (encrypted live location): SK-Find-Me.apk
+            - **SK VPN** (private, secure tunnel — exit via your own home phone): SK-VPN.apk
           files: |
             SK-Call.apk
             SK-Find-Me.apk
+            SK-VPN.apk

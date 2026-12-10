@@ -3,13 +3,14 @@
 import os, sys, math
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
-TYPE = sys.argv[1]      # downloader | call | find
+TYPE = sys.argv[1]      # downloader | call | find | vpn
 OUT  = sys.argv[2]      # res dir (…/src/main/res)
 
 PAL = {
     "downloader": ("#FDBA74", "#EA580C", "#7C2D12"),   # orange
     "call":       ("#60A5FA", "#2563EB", "#1E3A8A"),   # blue
     "find":       ("#374151", "#111827", "#D4AF37"),   # dark + gold accent
+    "vpn":        ("#6EE7B7", "#059669", "#064E3B"),   # green (secure shield)
 }
 top, bot, accent = PAL[TYPE]
 
@@ -61,6 +62,13 @@ def draw_motif(d, size, cx, cy, scale):
         r = int(size*0.20*scale)
         d.ellipse([cx-r, cy-r, cx+r, cy+r], outline=hex2(accent)+(255,), width=max(2,int(size*0.03)))
         d.polygon([(cx, cy-int(r*0.75)), (cx-int(r*0.28), cy), (cx, cy+int(r*0.75)), (cx+int(r*0.28), cy)], fill=hex2(accent)+(255,))
+    elif TYPE == "vpn":
+        w = int(size*0.19*scale); h = int(size*0.24*scale)
+        pts = [(cx, cy-h), (cx+w, cy-int(h*0.55)), (cx+w, cy+int(h*0.18)),
+               (cx, cy+h), (cx-w, cy+int(h*0.18)), (cx-w, cy-int(h*0.55))]
+        d.polygon(pts, outline=col, width=max(2,int(size*0.03)))
+        d.line([(cx-int(w*0.45), cy), (cx-int(w*0.05), cy+int(h*0.38)), (cx+int(w*0.55), cy-int(h*0.32))],
+               fill=col, width=max(2,int(size*0.04)))
 
 def compose_full(size):
     """Legacy launcher icon: rounded gradient tile + SK + motif."""

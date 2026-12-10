@@ -32,7 +32,7 @@ export default {
       // One registry object holds every account + device, so the admin can see and toggle them all.
       return env.ACCT.get(env.ACCT.idFromName("registry")).fetch(req);
     }
-    if (!["h", "p", "a", "s", "g"].includes(kind) || !ID.test(id || "")) return new Response("Not found", { status: 404 });
+    if (!["h", "p", "a", "s", "g", "vh", "vc"].includes(kind) || !ID.test(id || "")) return new Response("Not found", { status: 404 });
     if (kind === "a" && !CH.test(ch || "")) return new Response("Not found", { status: 404 });
     if (kind !== "s" && req.headers.get("Upgrade") !== "websocket") return new Response("WebSocket only", { status: 426 });
     return env.ROOM.get(env.ROOM.idFromName(id)).fetch(req);
@@ -146,7 +146,32 @@ export class Room {
       try { phone.send("ready"); } catch (e) {}
       return new Response(null, { status: 101, webSocket: client });
     }
+
+    // SK VPN: a plain two-peer byte pipe. The home phone (host) keeps one line open; the away
+    // phone (client) connects and every binary frame is relayed to the other side, untouched.
+    // The frames are AES-GCM sealed with a key both phones derive from the one-time pairing code,
+    // so the relay only ever moves noise — it never sees any site, address or packet.
+    if (kind === "vh") {
+      if (!(await this.checkKey(url))) return new Response("Wrong key", { status: 403 });
+      for (const old of this.ctx.getWebSockets("vhost")) { try { old.close(4000, "replaced"); } catch (e) {} }
+      const { client } = this.accept(["vhost"]);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    if (kind === "vc") {
+      if (this.ctx.getWebSockets("vclient").length >= 2) return new Response("Busy", { status: 429 });
+      const { client } = this.accept(["vclient"]);
+      // tell the host a fresh client arrived so it can reset its flow table for this session
+      for (const h of this.ctx.getWebSockets("vhost")) { try { h.send("vopen"); } catch (e) {} }
+      return new Response(null, { status: 101, webSocket: client });
+    }
     return new Response("Not found", { status: 404 });
+  }
+
+  vpnPartner(ws) {
+    const tags = this.ctx.getTags(ws);
+    if (tags.includes("vhost")) return this.ctx.getWebSockets("vclient")[0];
+    if (tags.includes("vclient")) return this.ctx.getWebSockets("vhost")[0];
+    return undefined;
   }
 
   partner(ws) {
@@ -158,8 +183,14 @@ export class Room {
   }
 
   webSocketMessage(ws, msg) {
-    if (this.ctx.getTags(ws).includes("grp")) { // group member: fan out to every other member
+    const tags = this.ctx.getTags(ws);
+    if (tags.includes("grp")) { // group member: fan out to every other member
       for (const o of this.ctx.getWebSockets("grp")) if (o !== ws) { try { o.send(msg); } catch (e) {} }
+      return;
+    }
+    if (tags.includes("vhost") || tags.includes("vclient")) { // SK VPN pipe: relay every frame as-is
+      const vp = this.vpnPartner(ws);
+      if (vp) { try { vp.send(msg); } catch (e) { try { ws.close(1011, "partner gone"); } catch (x) {} } }
       return;
     }
     if (typeof msg === "string") return; // only the computer's control line uses text (pings)
@@ -168,6 +199,15 @@ export class Room {
   }
 
   webSocketClose(ws, code, reason) {
+    const tags = this.ctx.getTags(ws);
+    if (tags.includes("vhost") || tags.includes("vclient")) {
+      // Only drop the client when the pipe breaks. The host line stays up so the away phone can
+      // reconnect (network blip) without the home phone having to do anything.
+      const vp = this.vpnPartner(ws);
+      if (tags.includes("vhost") && vp) { try { vp.close(1000, "host gone"); } catch (e) {} }
+      try { ws.close(1000, "bye"); } catch (e) {}
+      return;
+    }
     const other = this.partner(ws);
     if (other) { try { other.close(1000, "closed"); } catch (e) {} }
     try { ws.close(1000, "bye"); } catch (e) {}

@@ -6,7 +6,8 @@ android {
     compileSdk = 36
     defaultConfig {
         applicationId = "pk.sktech.vpn"
-        minSdkVersion 24
+        // hev-socks5-tunnel.aar requires minSdk 29 (Android 10). Both phones are modern, so this is fine.
+        minSdkVersion 29
         targetSdkVersion 36
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInteger()
         versionName = System.getenv("APP_VERSION") ?: "1.0.0"
@@ -32,8 +33,12 @@ kotlin {
 repositories {
     google()
     mavenCentral()
+    flatDir { dirs 'libs' }
 }
 
 dependencies {
     implementation "com.squareup.okhttp3:okhttp:4.12.0"
+    // Prebuilt tun2socks engine (hev-socks5-tunnel): turns the VPN TUN into a local SOCKS5 stream.
+    // Vendored under app/libs so the build never depends on a network download.
+    implementation(name: 'hev-socks5-tunnel', ext: 'aar')
 }
