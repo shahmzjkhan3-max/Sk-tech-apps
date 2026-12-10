@@ -3,6 +3,7 @@ package pk.sktech.ytdl
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -73,6 +74,13 @@ class CallManager private constructor() {
     @Volatile private var session: CallSession? = null
     @Volatile var ui: CallUi? = null
     private var focusReq: Any? = null   // AudioFocusRequest (API26+) held for the duration of a call
+    private var audioCb: Any? = null    // AudioDeviceCallback (API23+): auto-route to a headset on connect
+
+    /** True for a device the call audio should automatically move to when it connects (earbuds / wired). */
+    private fun isHeadset(d: AudioDeviceInfo): Boolean = d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+        d.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || d.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+        d.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+        (Build.VERSION.SDK_INT >= 31 && d.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
 
     val inCall get() = session != null
     val peerName get() = session?.peer ?: ""
@@ -219,6 +227,13 @@ class CallManager private constructor() {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         // setCommunicationDevice needs communication mode; make sure we are in it (harmless if already).
         try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (e: Exception) {}
+        // Loudness: on the loudspeaker raise the in-call stream to full (this is the CLEAN way to be loud,
+        // unlike multiplying the PCM which distorts). On earpiece/headset keep a strong-but-safe level.
+        try {
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
+            val want = if (on) max else maxOf(1, (max * 0.85).toInt())
+            am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, want, 0)
+        } catch (e: Exception) {}
         try {
             // API 31+: setCommunicationDevice is the reliable path. IMPORTANT: do NOT clearCommunicationDevice()
             // right before setCommunicationDevice() — clear is async, so the set that followed was being
@@ -255,6 +270,14 @@ class CallManager private constructor() {
         try { if (Build.VERSION.SDK_INT >= 23) session?.pinTrackRoute(ctx, on) } catch (e: Exception) {}
     }
 
+    /** Is any earbud / wired headset connected right now? (so call audio should go there, not the speaker) */
+    fun hasHeadset(ctx: Context): Boolean = try {
+        if (Build.VERSION.SDK_INT >= 23) {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { isHeadset(it) }
+        } else false
+    } catch (e: Exception) { false }
+
     private fun hasBluetoothHeadset(am: AudioManager): Boolean = try {
         if (Build.VERSION.SDK_INT >= 23) am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
             it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
@@ -290,10 +313,29 @@ class CallManager private constructor() {
             }
         } catch (e: Exception) {}
         try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (e: Exception) {}
+        // Auto-route: the moment an earbud / wired headset connects (or if one is already connected at the
+        // start of the call), move the call audio to it — just like WhatsApp. When it disconnects, fall back
+        // to whatever the speaker toggle says (earpiece / loudspeaker).
+        try {
+            if (Build.VERSION.SDK_INT >= 23) {
+                val cb = object : AudioDeviceCallback() {
+                    override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>?) {
+                        if (added?.any { isHeadset(it) } == true) main.post { setSpeaker(ctx, false) }
+                    }
+                    override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>?) {
+                        if (removed?.any { isHeadset(it) } == true) main.post { setSpeaker(ctx, session?.speakerLoud ?: false) }
+                    }
+                }
+                audioCb = cb
+                am.registerAudioDeviceCallback(cb, main)   // fires immediately for already-connected devices
+            }
+        } catch (e: Exception) {}
     }
     /** Leave call audio routing and restore the phone to normal when the call ends. */
     fun endAudio(ctx: Context) {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        try { if (Build.VERSION.SDK_INT >= 23) (audioCb as? AudioDeviceCallback)?.let { am.unregisterAudioDeviceCallback(it) } } catch (e: Exception) {}
+        audioCb = null
         if (Build.VERSION.SDK_INT >= 31) { try { am.clearCommunicationDevice() } catch (e: Exception) {} }
         try { stopSco(am) } catch (e: Exception) {}
         try { @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = false } } catch (e: Exception) {}
@@ -391,10 +433,10 @@ class CallSession(
         // is what keeps the DELAY low: if frames ever arrive in a burst (after a network stall) we drop
         // the oldest so the talk stays close to real time instead of running a second behind.
         const val MAX_PLAY_FRAMES = 8       // ~320 ms max backlog (was 32 → ~1.3 s of lag)
-        const val VIDEO_WINDOW = 3          // frames allowed in flight before we wait for the far phone's ack (3 = smoother, less "ruk ruk")
+        const val VIDEO_WINDOW = 4          // frames allowed in flight before we wait for the far phone's ack (more = smoother motion, less "ruk ruk"/lag on a decent link)
         const val Q_MIN = 25                // worst JPEG quality on a very slow link (still readable)
-        const val Q_START = 48              // start mid so the first frames are light; adapts up on a fast link
-        const val Q_MAX = 80                // best JPEG quality when the link keeps up (clearer, less "phata")
+        const val Q_START = 55              // start a bit higher so early frames already look clear; adapts to the link
+        const val Q_MAX = 88                // best JPEG quality when the link keeps up (clearer picture)
         val T_AUDIO = RemoteClient.T_AUDIO
         val T_JPEG = RemoteClient.T_JPEG
         val T_JSON = RemoteClient.T_JSON
@@ -499,7 +541,8 @@ class CallSession(
         Ringer.stop()                        // call connected: stop the ring / ringback
         CallService.cancelIncoming(ctx)      // clear the incoming-call notification
         mgr.beginAudio(ctx)                  // call-scoped audio routing (restored on hang up)
-        mgr.setSpeaker(ctx, videoOn)         // video call → loudspeaker; voice call → earpiece
+        // earbud/headset connected → send audio there; else video → loudspeaker, voice → earpiece
+        mgr.setSpeaker(ctx, videoOn && !mgr.hasHeadset(ctx))
         mgr.uiConnected()
         startPlayback()
         startCapture()
@@ -517,7 +560,7 @@ class CallSession(
         if (!accepted || videoOn) return
         videoOn = true
         videoEver = true                     // call-log: remember this was a video call
-        mgr.setSpeaker(ctx, true)            // video call: aawaz loudspeaker/handsfree se
+        mgr.setSpeaker(ctx, !mgr.hasHeadset(ctx))   // video: headset lage to usi par, warna loudspeaker
         camera = CameraCapture(ctx, front, Q_START) { jpeg -> latestVideo = jpeg; mgr.uiLocalVideo(jpeg) }.also { it.start() }
         sendMedia()
         videoSlots.drainPermits(); videoSlots.release(VIDEO_WINDOW)   // reset the flow-control window
@@ -682,9 +725,10 @@ class CallSession(
                     }
                     val p = playQ.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS)
                     if (p == null) { filling = true; continue }   // ran dry → rebuild the cushion before resuming
-                    // Loudspeaker ki aawaz kam aati thi: on loudspeaker apply a software gain (~2.2x) to the
-                    // decoded PCM16 so it is clearly louder, with hard clipping so it never wraps/distorts.
-                    if (speakerLoud) amplify(p, 3.0f)
+                    // Loud: the main loudness is the voice-call stream raised to MAX in setSpeaker(); on top
+                    // of that a 1.8x software gain makes the loudspeaker clearly loud. (The old 3x multiply
+                    // clipped badly → "phati phati"; 1.8x stays clean while being plenty loud.)
+                    if (speakerLoud) amplify(p, 1.8f)
                     track.write(p, 0, p.size)
                 }
             } catch (e: Exception) {

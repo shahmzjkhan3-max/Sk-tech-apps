@@ -38,6 +38,7 @@ class CameraCapture(
     private var handler: Handler? = null
     @Volatile private var closed = false
     private var sensorRot = 0
+    private var fpsRange: android.util.Range<Int>? = null
 
     fun start() {
         closed = false
@@ -68,12 +69,19 @@ class CameraCapture(
             //  screen.) Target ~480x360; pick the supported size whose area is closest to that.
             val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val sizes = map?.getOutputSizes(ImageFormat.YUV_420_888)?.toList() ?: emptyList()
-            val targetArea = 480 * 360
-            val size = sizes.filter { it.width in 320..960 && it.height in 240..960 }
+            // clearer picture: aim a bit higher (~640x480) than before; the adaptive JPEG quality keeps
+            // bandwidth in check, so this just sharpens the image without adding lag on a decent link.
+            val targetArea = 640 * 480
+            val size = sizes.filter { it.width in 320..1280 && it.height in 240..1280 }
                 .minByOrNull { Math.abs(it.width * it.height - targetArea) }
                 ?: sizes.filter { it.width in 240..1280 }.minByOrNull { Math.abs(it.width * it.height - targetArea) }
                 ?: sizes.minByOrNull { it.width * it.height }
             val w = size?.width ?: 640; val h = size?.height ?: 480
+            // pick the camera's best steady frame-rate range (upper bound ≤30) so motion is smooth and not
+            // choppy/"lagging" — some phones otherwise drop to 15 fps.
+            fpsRange = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                ?.filter { it.upper in 24..30 }?.maxByOrNull { it.lower }
+                ?: ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.maxByOrNull { it.upper }
             val ir = ImageReader.newInstance(w, h, ImageFormat.YUV_420_888, 2)
             reader = ir
             ir.setOnImageAvailableListener({ r ->
@@ -87,6 +95,7 @@ class CameraCapture(
                         val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                             addTarget(ir.surface)
                             set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                            fpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
                         }
                         cam.createCaptureSession(listOf(ir.surface), object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(s: CameraCaptureSession) {
@@ -129,7 +138,9 @@ class CameraCapture(
         val nv21 = yuv420ToNv21(img)
         val yuv = YuvImage(nv21, ImageFormat.NV21, img.width, img.height, null)
         val tmp = ByteArrayOutputStream()
-        yuv.compressToJpeg(Rect(0, 0, img.width, img.height), quality.coerceIn(20, 80), tmp)
+        // Intermediate encode is only to get a Bitmap to rotate — keep it near-lossless (q95) so the final
+        // encode is NOT a "JPEG of a low-quality JPEG" (that double loss is what made the picture look soft).
+        yuv.compressToJpeg(Rect(0, 0, img.width, img.height), 95, tmp)
         var bmp = BitmapFactory.decodeByteArray(tmp.toByteArray(), 0, tmp.size()) ?: return tmp.toByteArray()
         // rotate the right way up (and mirror the front camera so it looks like a mirror)
         val rot = if (front) (sensorRot + 360) % 360 else sensorRot
@@ -137,7 +148,8 @@ class CameraCapture(
         if (front) { m.postRotate(rot.toFloat()); m.postScale(-1f, 1f) } else m.postRotate(rot.toFloat())
         if (!m.isIdentity) bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
         val out = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(20, 80), out)
+        // final (wire) quality is the network-adaptive one; ceiling raised a touch for a clearer image
+        bmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(20, 88), out)
         return out.toByteArray()
     }
 
