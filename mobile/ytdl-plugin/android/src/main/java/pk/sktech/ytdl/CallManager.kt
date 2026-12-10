@@ -416,8 +416,11 @@ class CallSession(
     @Volatile var noiseCancel = true
         set(v) {
             field = v
+            // Only the NOISE suppressor follows this toggle. The echo canceller (AEC) must stay ON no
+            // matter what: on a 2-way call, turning AEC off is what made the FAR party hear their own
+            // voice back (echo). So we never tie AEC to this flag — it is force-enabled for the call.
             try { ns?.enabled = v } catch (e: Exception) {}
-            try { aec?.enabled = v } catch (e: Exception) {}
+            try { aec?.enabled = true } catch (e: Exception) {}
         }
     private var camera: CameraCapture? = null
     @Volatile private var latestVideo: ByteArray? = null
@@ -429,6 +432,13 @@ class CallSession(
 
     companion object {
         const val RATE = 16000
+        // Optional recording tap. The screen recorder sets this during a call so it can mix BOTH voices
+        // straight from the CLEAN call PCM (16 kHz mono PCM16) instead of catching the far party's voice
+        // off the loudspeaker. That acoustic loudspeaker→mic path is exactly what put echo / "barbarahat"
+        // on the far voice in recordings; taking the far voice from the decoded stream removes it entirely
+        // (and also means the far voice records even on earpiece/earbuds, not just on loudspeaker).
+        // mine = true → our microphone PCM; mine = false → the far party's decoded PCM. Buffers are copies.
+        @JvmField @Volatile var recTap: ((pcm: ByteArray, mine: Boolean) -> Unit)? = null
         // Hard ceiling on how much un-played audio may queue up (~40 ms per frame). Keeping this small
         // is what keeps the DELAY low: if frames ever arrive in a burst (after a network stall) we drop
         // the oldest so the talk stays close to real time instead of running a second behind.
@@ -663,7 +673,9 @@ class CallSession(
                 if (mic == null || mic.state != AudioRecord.STATE_INITIALIZED) return@Thread
                 val id = mic.audioSessionId
                 // create AND keep these (stored in fields) so the echo canceller stays on for the call
-                try { if (AcousticEchoCanceler.isAvailable()) aec = AcousticEchoCanceler.create(id)?.apply { enabled = noiseCancel } } catch (e: Exception) {}
+                // AEC is ALWAYS on (not gated by noiseCancel) — otherwise the far party hears their own
+                // voice echo back off our loudspeaker/mic loop. NS/AGC follow the user's noiseCancel choice.
+                try { if (AcousticEchoCanceler.isAvailable()) aec = AcousticEchoCanceler.create(id)?.apply { enabled = true } } catch (e: Exception) {}
                 try { if (NoiseSuppressor.isAvailable()) ns = NoiseSuppressor.create(id)?.apply { enabled = noiseCancel } } catch (e: Exception) {}
                 try { if (AutomaticGainControl.isAvailable()) agc = AutomaticGainControl.create(id)?.apply { enabled = true } } catch (e: Exception) {}
                 mic.startRecording()
@@ -671,6 +683,8 @@ class CallSession(
                 while (alive && recordThread === Thread.currentThread()) {
                     val n = mic.read(buf, 0, buf.size)
                     if (n > 0 && !micMuted) {
+                        // feed the screen recorder our clean mic PCM (a copy — buf is reused next read)
+                        val tap = recTap; if (tap != null) try { tap(buf.copyOf(n), true) } catch (e: Exception) {}
                         // compress (~8× smaller) so a weak network can carry the voice without lag/stutter
                         val enc = try { venc.encode(buf, n) } catch (e: Exception) { continue }
                         if (enc.isNotEmpty()) try { wire.send(T_AUDIO, enc) } catch (e: Exception) { break }
@@ -725,6 +739,9 @@ class CallSession(
                     }
                     val p = playQ.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS)
                     if (p == null) { filling = true; continue }   // ran dry → rebuild the cushion before resuming
+                    // feed the screen recorder the CLEAN far-party PCM (before the loudspeaker boost
+                    // below mutates it) so recordings get the far voice with no loudspeaker echo
+                    val tap = recTap; if (tap != null) try { tap(p.copyOf(), false) } catch (e: Exception) {}
                     // Loud: the main loudness is the voice-call stream raised to MAX in setSpeaker(); on top
                     // of that a 1.8x software gain makes the loudspeaker clearly loud. (The old 3x multiply
                     // clipped badly → "phati phati"; 1.8x stays clean while being plenty loud.)
