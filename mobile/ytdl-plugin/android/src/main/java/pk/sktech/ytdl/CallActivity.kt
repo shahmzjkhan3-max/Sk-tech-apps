@@ -115,7 +115,11 @@ class CallActivity : Activity(), CallUi {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val bars = insets.getInsets(
                     android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                // When the keyboard (IME) opens, pad the bottom by its height so the message-input line and
+                // Send button rise ABOVE the keyboard instead of hiding behind it (edge-to-edge needs this;
+                // adjustResize alone does nothing here). Use the larger of nav-bar and keyboard insets.
+                val ime = insets.getInsets(android.view.WindowInsets.Type.ime())
+                v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
             } else {
                 @Suppress("DEPRECATION")
                 v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
