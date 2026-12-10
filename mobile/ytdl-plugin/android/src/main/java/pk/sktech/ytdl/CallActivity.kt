@@ -1648,7 +1648,10 @@ class CallActivity : Activity(), CallUi {
     } }
     // Call ended/disconnected: DON'T close the app — go back to the contacts list so it stays open.
     // But if the 1:1 just turned into a conference (we joined the group), stay on the conference screen.
-    override fun onEnded(reason: String?) { main.post { if (gc.inGroup) return@post; reason?.let { toast(it) }; if (isFinishing) return@post; try { val tc = threadContact; if (tc != null) contactThread(tc) else listScreen() } catch (e: Exception) {} } }
+    override fun onEnded(reason: String?) { main.post {
+        // recording is tied to the call: if it was running, stop it automatically when the call ends/disconnects
+        if (ScreenRecordService.recording) { try { ScreenRecordService.stop(this); toast("Recording save ho gayi (call khatam)") } catch (e: Exception) {}; recBtn?.text = "⏺"; recTimerView?.visibility = View.GONE; main.removeCallbacks(recTicker) }
+        if (gc.inGroup) return@post; reason?.let { toast(it) }; if (isFinishing) return@post; try { val tc = threadContact; if (tc != null) contactThread(tc) else listScreen() } catch (e: Exception) {} } }
     override fun onConference() { main.post { conferenceScreen() } }
     override fun onConferenceInvite(from: String) { main.post { statusView?.text = "Conference invite — $from" } }
     override fun onChat(text: String) { main.post { addChat("${mgr.peerName}: $text") } }
@@ -1688,6 +1691,8 @@ class CallActivity : Activity(), CallUi {
             toast("Recording ruk rahi hai…")
             return
         }
+        // recording is tied to a live call — only let it start while a call is actually connected
+        if (!mgr.inCall && !gc.inGroup) { toast("Recording sirf call ke dauran — pehle call connect karein"); return }
         try {
             val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
             startActivityForResult(mpm.createScreenCaptureIntent(), REQ_REC)
