@@ -5,8 +5,13 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.widget.ImageView
@@ -52,6 +57,7 @@ class CallActivity : Activity(), CallUi {
     private val confNames = HashMap<Int, String>()            // member id → name (for the tile label)
     private val REQ_LOCK = 9120
     private val REQ_REC = 7340
+    private val REQ_AVATAR = 7355
     private var recBtn: Button? = null
     private val main = Handler(Looper.getMainLooper())
     // A pool (not a single thread): if one network call stalls on a flaky relay, it must not block the
@@ -410,7 +416,7 @@ class CallActivity : Activity(), CallUi {
                 setPadding(dp(12), dp(12), dp(12), dp(12))
                 layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
             }
-            row.addView(avatar(name, 44))
+            row.addView(avatar(name, 44, handle))
             val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             info.addView(tv(name, 16f, color, bold = true))
             info.addView(tv("$icon $arrow  $head$tail  ·  ${timeShort(o.optLong("ts"))}", 12f, if (missed) color else waSub()))
@@ -948,7 +954,7 @@ class CallActivity : Activity(), CallUi {
                 setOnClickListener { onTap() }
             }
             addView(barIcon("←") { listScreen() })
-            addView(avatar(name, 38))
+            addView(avatar(name, 38, c.handle).apply { isClickable = true; setOnClickListener { avatarMenu(c) } })
             addView(LinearLayout(this@CallActivity).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL
                 addView(tv(name, 16f, Color.WHITE, bold = true).apply { maxLines = 1 })
@@ -1697,6 +1703,15 @@ class CallActivity : Activity(), CallUi {
             } else toast("Recording permission nahi di")
             return
         }
+        if (requestCode == REQ_AVATAR) {
+            if (resultCode == RESULT_OK) {
+                val u = data?.data
+                val h = avatarForHandle
+                if (u != null && h != null) saveAvatar(h, u)
+            }
+            avatarForHandle = null
+            return
+        }
         if (requestCode != 70 || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         net.execute {
@@ -1964,7 +1979,31 @@ class CallActivity : Activity(), CallUi {
         return bar
     }
     /** Round colored avatar with the first letter of a name (like WhatsApp contact circles). */
-    private fun avatar(name: String, size: Int = 44): TextView {
+    /** Where a contact's (or my own) profile photo is stored — fully local, never uploaded. */
+    private fun avatarFile(handle: String) = java.io.File(java.io.File(filesDir, "avatars").apply { mkdirs() },
+        handle.trim().lowercase().replace(Regex("[^a-z0-9]"), "_") + ".jpg")
+
+    /** Crop a bitmap into a circle at the given pixel size (for round profile photos). */
+    private fun circleBitmap(src: Bitmap, px: Int): Bitmap {
+        val out = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val scaled = Bitmap.createScaledBitmap(src, px, px, true)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = BitmapShader(scaled, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
+        val r = px / 2f
+        canvas.drawCircle(r, r, r, paint)
+        return out
+    }
+
+    /** Avatar: a saved profile photo (round) if the contact has one, else the WhatsApp-style colour letter. */
+    private fun avatar(name: String, size: Int = 44, handle: String? = null): View {
+        val f = handle?.let { avatarFile(it) }
+        if (f != null && f.exists()) {
+            val bmp = try { BitmapFactory.decodeFile(f.absolutePath) } catch (e: Exception) { null }
+            if (bmp != null) return ImageView(this).apply {
+                setImageBitmap(circleBitmap(bmp, dp(size)))
+                layoutParams = LinearLayout.LayoutParams(dp(size), dp(size)).apply { marginEnd = dp(14) }
+            }
+        }
         val letter = name.trim().ifBlank { "?" }.substring(0, 1).uppercase()
         val colors = arrayOf("#00A884", "#53BDEB", "#6A7175", "#F15C6D", "#7F66FF", "#FFB300", "#F96500")
         val c = colors[Math.abs(name.hashCode()) % colors.size]
@@ -1973,6 +2012,37 @@ class CallActivity : Activity(), CallUi {
             setTypeface(typeface, Typeface.BOLD)
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.parseColor(c)) }
             layoutParams = LinearLayout.LayoutParams(dp(size), dp(size)).apply { marginEnd = dp(14) }
+        }
+    }
+
+    private var avatarForHandle: String? = null   // which contact we are picking a photo for
+    /** Tap a contact's avatar → set / change / remove their profile photo (stored locally only). */
+    private fun avatarMenu(c: Contact) {
+        val has = avatarFile(c.handle).exists()
+        val items = if (has) arrayOf("🖼 Nayi photo lagayein", "🗑 Photo hatayein") else arrayOf("🖼 Photo lagayein")
+        AlertDialog.Builder(this).setTitle(c.name.ifBlank { c.handle }).setItems(items) { _, w ->
+            when {
+                items[w].contains("hatayein") -> { try { avatarFile(c.handle).delete() } catch (e: Exception) {}; toast("Photo hata di"); contactThread(c, refresh = false) }
+                else -> { avatarForHandle = c.handle
+                    try { startActivityForResult(android.content.Intent(android.content.Intent.ACTION_GET_CONTENT).setType("image/*"), REQ_AVATAR) }
+                    catch (e: Exception) { toast("Gallery nahi khuli") } }
+            }
+        }.show()
+    }
+
+    /** Save the picked image as a square-ish JPEG profile photo for the chosen contact. */
+    private fun saveAvatar(handle: String, uri: android.net.Uri) {
+        net.execute {
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@execute
+                var bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@execute
+                val side = minOf(bmp.width, bmp.height)
+                // centre-crop to a square, then downscale to keep the file small
+                bmp = Bitmap.createBitmap(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side)
+                if (side > 512) bmp = Bitmap.createScaledBitmap(bmp, 512, 512, true)
+                avatarFile(handle).outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+                main.post { toast("Photo laga di ✅"); loadContacts().firstOrNull { it.handle == handle }?.let { contactThread(it, refresh = false) } }
+            } catch (e: Exception) { main.post { toast("Photo save nahi hui") } }
         }
     }
     /** A WhatsApp-style chat-list row: avatar + name + subtitle. */
@@ -1987,7 +2057,7 @@ class CallActivity : Activity(), CallUi {
         layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
         setPadding(dp(14), dp(12), dp(14), dp(12))
         background = GradientDrawable().apply { setColor(Color.parseColor("#0B141A")) }
-        addView(avatar(c.name.ifBlank { c.handle }))
+        addView(avatar(c.name.ifBlank { c.handle }, 44, c.handle))
         addView(LinearLayout(this@CallActivity).apply {
             orientation = LinearLayout.VERTICAL
             addView(tv(c.name.ifBlank { c.handle }, 17f))
