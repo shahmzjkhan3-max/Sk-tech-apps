@@ -253,7 +253,7 @@ class CallActivity : Activity(), CallUi {
         autoGoOnline()   // "Available for calls" stays ON by default (across installs/updates) unless the user turned it off
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(14), dp(8), dp(14), dp(16)) }
         val who = acct.displayName().ifBlank { acct.handle() }
-        root.addView(chatRow(who, "Meri SK ID: ${acct.handle()}  ·  tap: naam / logout") { profileMenu() })
+        root.addView(chatRow(who, "Meri SK ID: ${acct.handle()}  ·  tap: photo / naam / logout", acct.handle()) { profileMenu() })
 
         val sw = Switch(this).apply {
             text = "  Available for calls (is phone par call aa sakein)"; setTextColor(Color.WHITE); textSize = 15f
@@ -600,13 +600,16 @@ class CallActivity : Activity(), CallUi {
 
     private fun profileMenu() {
         val lockLabel = if (AppLock.enabled(this)) "🔒  App lock: ON (band karein)" else "🔒  App lock: OFF (chaloo karein)"
+        val hasPhoto = avatarFile(acct.handle()).exists()
+        val photoLabel = if (hasPhoto) "🖼  Meri profile photo (badlein / hatayein)" else "🖼  Meri profile photo lagayein"
         dlg().setTitle("SK ID: ${acct.handle()}")
-            .setItems(arrayOf("✏️  Naam badlein", lockLabel, "🛠  Admin panel (owner)", "🚪  Logout")) { _, i ->
+            .setItems(arrayOf(photoLabel, "✏️  Naam badlein", lockLabel, "🛠  Admin panel (owner)", "🚪  Logout")) { _, i ->
                 when (i) {
-                    0 -> ask("Aapka naam", false, "Jo doosron ko dikhe") { n -> if (n.isNotBlank()) net.execute { acct.setDisplayName(n.trim()); main.post { listScreen() } } }
-                    1 -> toggleAppLock()
-                    2 -> adminPanel()
-                    3 -> dlg().setTitle("Logout?").setMessage("Is phone se logout ho jayenge. Dobara isi SK ID + password se login kar sakte hain.")
+                    0 -> myAvatarMenu()
+                    1 -> ask("Aapka naam", false, "Jo doosron ko dikhe") { n -> if (n.isNotBlank()) net.execute { acct.setDisplayName(n.trim()); main.post { listScreen() } } }
+                    2 -> toggleAppLock()
+                    3 -> adminPanel()
+                    4 -> dlg().setTitle("Logout?").setMessage("Is phone se logout ho jayenge. Dobara isi SK ID + password se login kar sakte hain.")
                         .setPositiveButton("Logout") { _, _ -> acct.logout(); CallService.goOffline(this); listScreen() }.setNegativeButton("Cancel", null).show()
                 }
             }.setNegativeButton("Cancel", null).show()
@@ -938,6 +941,8 @@ class CallActivity : Activity(), CallUi {
     private fun contactThread(c: Contact, refresh: Boolean = true) {
         inThread = true; threadContact = c
         markThreadRead(c)
+        pushMyAvatarOnceTo(c.handle)   // make sure this contact has my current profile photo
+
         val name = c.name.ifBlank { c.handle }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A"))
@@ -1354,6 +1359,15 @@ class CallActivity : Activity(), CallUi {
                                 vm.markStatus(mid, status)
                                 // (no got++ — a receipt is not a "nayi message")
                             }
+                            env && plain[4]==4.toByte() -> {
+                                // type 4 = sender's own profile photo (WhatsApp-style). Empty body = they removed it.
+                                // Save it under THEIR handle so it shows as their picture everywhere; not a chat bubble.
+                                try {
+                                    if (plain.size > 5) avatarFile(from).outputStream().use { it.write(plain, 5, plain.size - 5) }
+                                    else avatarFile(from).delete()
+                                } catch (e: Exception) {}
+                                // (no got++, no receipt — silent profile update)
+                            }
                             else -> { vm.saveIncoming(from, plain); got++ }
                         }
                     }
@@ -1707,9 +1721,9 @@ class CallActivity : Activity(), CallUi {
             if (resultCode == RESULT_OK) {
                 val u = data?.data
                 val h = avatarForHandle
-                if (u != null && h != null) saveAvatar(h, u)
+                if (u != null && h != null) saveAvatar(h, u, avatarIsMine)
             }
-            avatarForHandle = null
+            avatarForHandle = null; avatarIsMine = false
             return
         }
         if (requestCode != 70 || resultCode != RESULT_OK) return
@@ -2015,23 +2029,50 @@ class CallActivity : Activity(), CallUi {
         }
     }
 
-    private var avatarForHandle: String? = null   // which contact we are picking a photo for
-    /** Tap a contact's avatar → set / change / remove their profile photo (stored locally only). */
-    private fun avatarMenu(c: Contact) {
-        val has = avatarFile(c.handle).exists()
+    private var avatarForHandle: String? = null   // which handle we are picking a photo for
+    private var avatarIsMine = false               // true when the pick is for MY OWN profile photo
+
+    /** MY OWN profile photo (WhatsApp-style): set / change / remove it. It is saved under my own SK ID
+     *  and then sent (E2E, sealed per contact) to every contact, so it shows up as MY picture on their
+     *  phones automatically — nothing is stored in the clear on any server. */
+    private fun myAvatarMenu() {
+        val me = acct.handle()
+        val has = avatarFile(me).exists()
         val items = if (has) arrayOf("🖼 Nayi photo lagayein", "🗑 Photo hatayein") else arrayOf("🖼 Photo lagayein")
-        AlertDialog.Builder(this).setTitle(c.name.ifBlank { c.handle }).setItems(items) { _, w ->
+        AlertDialog.Builder(this).setTitle("Meri profile photo").setItems(items) { _, w ->
             when {
-                items[w].contains("hatayein") -> { try { avatarFile(c.handle).delete() } catch (e: Exception) {}; toast("Photo hata di"); contactThread(c, refresh = false) }
-                else -> { avatarForHandle = c.handle
+                items[w].contains("hatayein") -> {
+                    try { avatarFile(me).delete() } catch (e: Exception) {}
+                    toast("Photo hata di"); listScreen()
+                    net.execute { shareMyAvatarToAll(null) }   // tell contacts to remove it too
+                }
+                else -> { avatarForHandle = me; avatarIsMine = true
                     try { startActivityForResult(android.content.Intent(android.content.Intent.ACTION_GET_CONTENT).setType("image/*"), REQ_AVATAR) }
                     catch (e: Exception) { toast("Gallery nahi khuli") } }
             }
         }.show()
     }
 
-    /** Save the picked image as a square-ish JPEG profile photo for the chosen contact. */
-    private fun saveAvatar(handle: String, uri: android.net.Uri) {
+    /** Tap a contact's avatar: their own picture syncs by itself; this only sets a LOCAL custom photo
+     *  (fallback for a contact who hasn't set one). Their own photo, when it arrives, will replace it. */
+    private fun avatarMenu(c: Contact) {
+        val has = avatarFile(c.handle).exists()
+        val items = if (has) arrayOf("🖼 Local photo badlein", "🗑 Local photo hatayein") else arrayOf("🖼 Local photo lagayein")
+        AlertDialog.Builder(this).setTitle(c.name.ifBlank { c.handle })
+            .setMessage("Is contact ki apni profile photo khud-ba-khud sync hoti hai. Yahan sirf aap apne phone ke liye ek photo laga sakte hain.")
+            .setItems(items) { _, w ->
+            when {
+                items[w].contains("hatayein") -> { try { avatarFile(c.handle).delete() } catch (e: Exception) {}; toast("Photo hata di"); contactThread(c, refresh = false) }
+                else -> { avatarForHandle = c.handle; avatarIsMine = false
+                    try { startActivityForResult(android.content.Intent(android.content.Intent.ACTION_GET_CONTENT).setType("image/*"), REQ_AVATAR) }
+                    catch (e: Exception) { toast("Gallery nahi khuli") } }
+            }
+        }.show()
+    }
+
+    /** Save the picked image as a square JPEG profile photo under `handle`. When it is my own photo,
+     *  also share it (E2E) to every contact. */
+    private fun saveAvatar(handle: String, uri: android.net.Uri, mine: Boolean) {
         net.execute {
             try {
                 val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@execute
@@ -2041,8 +2082,65 @@ class CallActivity : Activity(), CallUi {
                 bmp = Bitmap.createBitmap(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side)
                 if (side > 512) bmp = Bitmap.createScaledBitmap(bmp, 512, 512, true)
                 avatarFile(handle).outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-                main.post { toast("Photo laga di ✅"); loadContacts().firstOrNull { it.handle == handle }?.let { contactThread(it, refresh = false) } }
+                if (mine) {
+                    val shareBytes = avatarBytesForShare(avatarFile(handle))
+                    main.post { toast("Profile photo laga di ✅ — contacts ko bheji ja rahi hai"); listScreen() }
+                    if (shareBytes != null) shareMyAvatarToAll(shareBytes)
+                } else {
+                    main.post { toast("Photo laga di ✅"); loadContacts().firstOrNull { it.handle == handle }?.let { contactThread(it, refresh = false) } }
+                }
             } catch (e: Exception) { main.post { toast("Photo save nahi hui") } }
+        }
+    }
+
+    /** Read my saved avatar and shrink it (JPEG) so it fits the E2E mailbox per-item limit. */
+    private fun avatarBytesForShare(f: java.io.File): ByteArray? {
+        return try {
+            val raw = f.readBytes()
+            if (raw.size <= MAILBOX_MAX) raw else fitPhoto(raw)
+        } catch (e: Exception) { null }
+    }
+
+    /** Send MY avatar (E2E, sealed per contact) to one contact's mailbox.
+     *  envelope: "SKM1" + type(4=avatar) + photo bytes (empty bytes = "remove my photo"). */
+    private fun shareMyAvatarTo(handle: String, pubHex: String, bytes: ByteArray?): Boolean {
+        return try {
+            if (pubHex.length != 130) return false
+            val body = "SKM1".toByteArray(Charsets.US_ASCII) + byteArrayOf(4) + (bytes ?: ByteArray(0))
+            val sealed = client.sealTo(pubHex, body) ?: return false
+            val b64 = android.util.Base64.encodeToString(sealed, android.util.Base64.NO_WRAP)
+            if (b64.length > 128000) return false
+            acct.deposit(handle, b64); true
+        } catch (e: Exception) { false }
+    }
+
+    /** Push MY avatar to every contact (on change / remove). bytes = null means "remove". */
+    private fun shareMyAvatarToAll(bytes: ByteArray?) {
+        val av = getSharedPreferences("sk_avatar", Context.MODE_PRIVATE).edit()
+        for (c in loadContacts()) {
+            val pub = (acct.lookup(c.handle)?.pub?.ifBlank { c.pub } ?: c.pub)
+            val sent = shareMyAvatarTo(c.handle, pub, bytes)
+            // only mark "pushed" when it actually went out; on removal clear the flag so a new photo re-pushes
+            if (bytes == null) av.putBoolean("avpushed_${c.handle}", false)
+            else if (sent) av.putBoolean("avpushed_${c.handle}", true)
+        }
+        av.apply()
+    }
+
+    /** First time I open a chat with a contact, make sure they have my current photo (covers contacts
+     *  added after I last changed it, and reinstalls). Guarded so it is sent at most once per contact. */
+    private fun pushMyAvatarOnceTo(handle: String) {
+        val me = acct.handle()
+        val f = avatarFile(me)
+        if (!f.exists()) return
+        val av = getSharedPreferences("sk_avatar", Context.MODE_PRIVATE)
+        val key = "avpushed_$handle"
+        if (av.getBoolean(key, false)) return
+        net.execute {
+            val pub = acct.lookup(handle)?.pub ?: loadContacts().firstOrNull { it.handle == handle }?.pub ?: return@execute
+            val bytes = avatarBytesForShare(f) ?: return@execute
+            shareMyAvatarTo(handle, pub, bytes)
+            av.edit().putBoolean(key, true).apply()
         }
     }
     /** A WhatsApp-style chat-list row: avatar + name + subtitle. */
@@ -2084,12 +2182,12 @@ class CallActivity : Activity(), CallUi {
         }
     }
 
-    private fun chatRow(name: String, sub: String, onClick: () -> Unit) = LinearLayout(this).apply {
+    private fun chatRow(name: String, sub: String, handle: String? = null, onClick: () -> Unit) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; isClickable = true
         layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
         setPadding(dp(14), dp(12), dp(14), dp(12))
         background = GradientDrawable().apply { setColor(Color.parseColor("#0B141A")) }
-        addView(avatar(name))
+        addView(avatar(name, 44, handle))
         addView(LinearLayout(this@CallActivity).apply {
             orientation = LinearLayout.VERTICAL
             addView(tv(name, 17f))
