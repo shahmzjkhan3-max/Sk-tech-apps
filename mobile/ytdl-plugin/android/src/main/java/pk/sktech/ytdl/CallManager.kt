@@ -438,7 +438,7 @@ class CallSession(
         // Loudspeaker playback boost (tanh soft-limiter). The stream + track are already at MAX hardware
         // volume, so extra loudness can only come from a hotter signal — this raises the RMS so the
         // loudspeaker is clearly loud (user can still trim with the volume rocker). Clean, no hard clip.
-        const val SPK_GAIN = 4.5f
+        const val SPK_GAIN = 9.0f
         // Optional recording tap. The screen recorder sets this during a call so it can mix BOTH voices
         // straight from the CLEAN call PCM (16 kHz mono PCM16) instead of catching the far party's voice
         // off the loudspeaker. That acoustic loudspeaker→mic path is exactly what put echo / "barbarahat"
