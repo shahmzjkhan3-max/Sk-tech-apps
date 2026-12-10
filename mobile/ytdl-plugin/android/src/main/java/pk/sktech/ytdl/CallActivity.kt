@@ -251,6 +251,11 @@ class CallActivity : Activity(), CallUi {
         inThread = false; inAdmin = false
         if (!acct.isLoggedIn()) { accountGate(); return }
         autoGoOnline()   // "Available for calls" stays ON by default (across installs/updates) unless the user turned it off
+        // Ask ONCE (automatically, not hidden behind the toggle) to allow background running. Without this
+        // the phone's battery optimiser kills the call-listener in Doze and calls stop arriving when the
+        // app is closed — this is the one setting the app genuinely cannot set by itself. Only shown if
+        // the user is meant to be online and isn't already exempt, so there is no "setting ka chakkar".
+        if (CallService.isOnline(this) && !prefs.getBoolean("call_off_by_user", false)) main.postDelayed({ askBatteryExemption() }, 600)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0B141A")); setPadding(dp(14), dp(8), dp(14), dp(16)) }
         val who = acct.displayName().ifBlank { acct.handle() }
         root.addView(chatRow(who, "Meri SK ID: ${acct.handle()}  ·  tap: photo / naam / logout", acct.handle()) { profileMenu() })
@@ -1427,10 +1432,19 @@ class CallActivity : Activity(), CallUi {
                 }
             } catch (e: Throwable) { last = if (!hasInternet()) "Aap ke phone ka internet band lag raha hai. Wi-Fi/data on karke dobara koshish karein." else (e.message ?: e.javaClass.simpleName) }
             if (outgoingCancelled) { main.post { hideCalling() }; return@execute }   // user already cancelled
-            // A "busy" (relay hiccup / host just reconnecting) usually works on a quick retry — do ONE
-            // silent retry before bothering the user, so "kabhi lagti kabhi nahi" mostly disappears.
-            if (code == "busy" && attempt < 1 && hasInternet()) {
-                main.postDelayed({ if (!mgr.inCall && !outgoingCancelled) startCall(c, attempt + 1) }, 1400)
+            // Auto-retry transient failures SILENTLY a few times before bothering the user — so the user
+            // never has to press "Dobara" again and again. "busy" = relay hiccup / host reconnecting;
+            // "offline"/"unreachable"/relay drop can also be the far phone's background socket mid-reconnect
+            // (it heals within a couple of seconds). We keep the "Calling…" dialog up and the far phone
+            // keeps ringing across the retries, exactly like a normal phone that rings a few times.
+            // Fast failures (relay hiccup, LAN unreachable, generic drop) retry several times quickly;
+            // "offline" burns a full ring-window each try, so retry it only ONCE (catches a far phone
+            // whose background socket is mid-reconnect) to avoid a long "Calling…" wait when truly off.
+            val fastRetry = code == "busy" || code == "unreachable" || code == "relay" || code == null
+            val slowRetry = code == "offline"
+            val maxFor = if (slowRetry) 1 else 4
+            if ((fastRetry || slowRetry) && attempt < maxFor && hasInternet()) {
+                main.postDelayed({ if (!mgr.inCall && !outgoingCancelled) startCall(c, attempt + 1) }, if (slowRetry) 700 else 1500)
                 return@execute
             }
             main.post {

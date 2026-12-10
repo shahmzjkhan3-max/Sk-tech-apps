@@ -70,8 +70,10 @@ class CallService : Service() {
      *  drop offline immediately (stop hosting, end any call) so a blocked user truly can't be reached
      *  or call out — even with the app in the background. Flaky-net answers default to "active", so a
      *  bad connection never falsely blocks. */
+    private var guardTicks = 0
     private fun startGuard() {
         if (guard != null) return
+        guardTicks = 0
         val r = object : Runnable {
             override fun run() {
                 io.execute {
@@ -81,6 +83,13 @@ class CallService : Service() {
                         if (!a.myActive()) main.post { onBlocked() }
                     }
                 }
+                // Every ~2 min, refresh the presence socket even if the network never "changed". In Doze a
+                // socket can go half-dead without okhttp noticing, so a caller silently misses this phone;
+                // tearing it down here lets relayLoop reconnect at once (sub-second gap) and keeps the phone
+                // genuinely reachable while the app is closed. (Battery-optimisation exemption is what keeps
+                // this guard itself running in the background — see askBatteryExemption in CallActivity.)
+                guardTicks++
+                if (guardTicks % 3 == 0 && isOnline(applicationContext)) { try { host?.reconnectNow() } catch (e: Exception) {} }
                 main.postDelayed(this, 45_000)
             }
         }
