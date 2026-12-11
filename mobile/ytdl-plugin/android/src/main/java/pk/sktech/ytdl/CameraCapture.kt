@@ -71,7 +71,10 @@ class CameraCapture(
             val sizes = map?.getOutputSizes(ImageFormat.YUV_420_888)?.toList() ?: emptyList()
             // clearer picture: aim a bit higher (~640x480) than before; the adaptive JPEG quality keeps
             // bandwidth in check, so this just sharpens the image without adding lag on a decent link.
-            val targetArea = 640 * 480
+            // Keep this SMALL on purpose: audio and video share one relay line, so a heavy video frame
+            // delays voice (crackle / words dropped). A lighter frame keeps the voice clear and lets the
+            // far phone's acks come back fast, so video actually flows instead of freezing to black.
+            val targetArea = 512 * 384
             val size = sizes.filter { it.width in 320..1280 && it.height in 240..1280 }
                 .minByOrNull { Math.abs(it.width * it.height - targetArea) }
                 ?: sizes.filter { it.width in 240..1280 }.minByOrNull { Math.abs(it.width * it.height - targetArea) }
@@ -148,8 +151,9 @@ class CameraCapture(
         if (front) { m.postRotate(rot.toFloat()); m.postScale(-1f, 1f) } else m.postRotate(rot.toFloat())
         if (!m.isIdentity) bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
         val out = ByteArrayOutputStream()
-        // final (wire) quality is the network-adaptive one; ceiling raised a touch for a clearer image
-        bmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(20, 92), out)
+        // final (wire) quality is the network-adaptive one; ceiling kept modest so a video frame stays
+        // light enough that it never blocks the voice sharing the same line
+        bmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(18, 74), out)
         return out.toByteArray()
     }
 

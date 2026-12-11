@@ -523,10 +523,13 @@ class CallSession(
         const val MAX_PLAY_FRAMES = 6       // ~240 ms hard cap on backlog (lower = less delay)
         const val CATCHUP_FRAMES = 3        // if more than this is queued (a burst after a blip), skip the
                                             // oldest to snap back to real time — kills the growing "delay"
-        const val VIDEO_WINDOW = 6          // frames allowed in flight before we wait for the far phone's ack (more = smoother motion, less "ruk ruk"/lag on a decent link)
-        const val Q_MIN = 34                // worst JPEG quality on a very slow link (still readable; raised for a less blocky picture)
-        const val Q_START = 62              // start higher so early frames already look clear; adapts to the link
-        const val Q_MAX = 92                // best JPEG quality when the link keeps up (clearer picture)
+        // Small on purpose so video never starves the voice on the shared line. Fewer frames in flight
+        // = the far phone's acks come back fast = the picture keeps flowing instead of freezing to black,
+        // and the voice stays clear. Quality still adapts up on a good link.
+        const val VIDEO_WINDOW = 3          // frames allowed in flight before we wait for the far phone's ack
+        const val Q_MIN = 26                // worst JPEG quality on a very slow link (still readable)
+        const val Q_START = 40              // start modest; adapts up as the link proves it can keep up
+        const val Q_MAX = 72                // best JPEG quality when the link keeps up
         val T_AUDIO = RemoteClient.T_AUDIO
         val T_JPEG = RemoteClient.T_JPEG
         val T_JSON = RemoteClient.T_JSON
@@ -656,6 +659,7 @@ class CallSession(
         videoSlots.drainPermits(); videoSlots.release(VIDEO_WINDOW)   // reset the flow-control window
         val t = Thread {
             var lastSent: ByteArray? = null
+            var lastSendMs = 0L
             while (alive && videoThread === Thread.currentThread()) {
                 // wait for a free slot (an unacked-frame allowance). On a slow link the far phone's acks
                 // lag, so we block here instead of queueing frames — that is what keeps latency low.
@@ -673,8 +677,13 @@ class CallSession(
                     try { Thread.sleep(15) } catch (e: Exception) { break }
                     continue
                 }
+                // pace video to ~10 fps max: on a fast link this leaves the line free for voice between
+                // frames (so audio never queues behind a burst of video), and motion still looks smooth
+                val gap = System.currentTimeMillis() - lastSendMs
+                if (gap < 100L) try { Thread.sleep(100L - gap) } catch (e: Exception) { videoSlots.release(); break }
                 lastSent = f
                 try { wire.send(T_JPEG, f) } catch (e: Exception) { videoSlots.release(); break }
+                lastSendMs = System.currentTimeMillis()
             }
         }
         videoThread = t; t.isDaemon = true; t.start()
